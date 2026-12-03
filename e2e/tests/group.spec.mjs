@@ -19,7 +19,8 @@ test('the group page and group status follow the machines of a group', async () 
   const { link: group } = await create.event('link');
   expect(await create.exit(60_000), create.stderr).toBe(0);
   const id = h.cli(['--json', 'id'], { dir: bob });
-  const { id: bobId } = await id.event('id');
+  // `group invite` takes the full machine id: endpoint id and signing key fingerprint.
+  const { machine: bobId } = await id.event('id');
   const invite = h.cli(['group', 'invite', '-', bobId, '--name', 'bob'], { dir: alice, stdin: `${group}\n` });
   expect(await invite.exit(60_000), invite.stderr).toBe(0);
 

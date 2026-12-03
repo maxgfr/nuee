@@ -129,8 +129,9 @@ relay's access logs** and in browser history. Rotate it by changing the file and
 ## Enterprise mode (allowlist)
 
 `--allow <id>` (repeatable) or `--allow-file <path>` (one id per line, `#` comments; an
-endpoint id or the full machine id `nuee id` prints) restricts the anchor's swarm: a peer is admitted only if it proves the link secret
-**and** is on the list. Others receive `Bye{Rejected}` and `nuee join` exits with code 5.
+endpoint id or the full machine id `nuee id` prints) restricts the anchor's swarm: a peer is
+admitted only if it proves the link secret **and** is on the list. Others receive
+`Bye{Rejected}` and `nuee join` exits with code 5.
 Collect ids with `nuee id` on each machine. `--approve` additionally asks on the terminal
 for every new peer.
 

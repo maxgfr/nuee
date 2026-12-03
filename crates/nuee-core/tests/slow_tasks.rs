@@ -7,7 +7,7 @@
 use nuee_core::{Action, Coordinator, CoordinatorConfig, Event, JobSpec, Outcome};
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, FailKind, Hash, Lease, Manifest,
-    Msg, Payload, SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    Msg, NodeKey, Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
 
 const DEADLINE_MS: u32 = 60_000;
@@ -62,7 +62,7 @@ fn caps() -> Caps {
     }
 }
 
-fn leases_to(actions: &[Action], key: &SecretKey) -> Vec<Lease> {
+fn leases_to(actions: &[Action], key: &NodeKey) -> Vec<Lease> {
     actions
         .iter()
         .filter_map(|a| match a {
@@ -76,14 +76,14 @@ fn leases_to(actions: &[Action], key: &SecretKey) -> Vec<Lease> {
 }
 
 /// Asks for one lease for `key`.
-fn want(c: &mut Coordinator, now: u64, key: &SecretKey, seen: &mut Vec<Action>) -> Lease {
+fn want(c: &mut Coordinator, now: u64, key: &NodeKey, seen: &mut Vec<Action>) -> Lease {
     let out = c.handle(now, key.public(), Msg::Want { slots: 1 });
     let lease = leases_to(&out, key).pop().expect("a lease");
     seen.extend(out);
     lease
 }
 
-fn answer(c: &mut Coordinator, now: u64, key: &SecretKey, lease: &Lease, seen: &mut Vec<Action>) {
+fn answer(c: &mut Coordinator, now: u64, key: &NodeKey, lease: &Lease, seen: &mut Vec<Action>) {
     let output = b"true answer".to_vec();
     let output_hash = Hash::of(&output);
     let sig = nuee_proto::sign_result(key, lease.lease, &output_hash);
@@ -103,7 +103,7 @@ fn answer(c: &mut Coordinator, now: u64, key: &SecretKey, lease: &Lease, seen: &
 fn fail(
     c: &mut Coordinator,
     now: u64,
-    key: &SecretKey,
+    key: &NodeKey,
     lease: &Lease,
     kind: FailKind,
     seen: &mut Vec<Action>,
@@ -132,12 +132,12 @@ fn failed_tasks(seen: &[Action]) -> Vec<(u32, FailKind)> {
 fn a_task_that_overran_its_estimated_deadline_gets_the_jobs_deadline_next() {
     let mut c = Coordinator::new(
         CoordinatorConfig::default(),
-        Box::new(SecretKey::from_bytes(&[30; 32])),
+        Box::new(NodeKey::from_bytes(&[30; 32])),
     );
     c.submit(0, spec(&c, VerifyMode::None, 3)).expect("submit");
     c.drain();
-    let peer = SecretKey::from_bytes(&[31; 32]);
-    let mut seen = c.admitted(0, peer.public(), caps());
+    let peer = NodeKey::from_bytes(&[31; 32]);
+    let mut seen = c.admitted(0, peer.public(), caps(), peer.verify_key());
 
     // A first quick task gives the peer a short history: its next leases get the floor.
     let first = want(&mut c, 10, &peer, &mut seen);
@@ -186,17 +186,17 @@ fn a_straggling_peer_failure_waits_for_the_coordinators_last_chance_run() {
             verify_slots: 1,
             ..CoordinatorConfig::default()
         },
-        Box::new(SecretKey::from_bytes(&[40; 32])),
+        Box::new(NodeKey::from_bytes(&[40; 32])),
     );
     c.submit(0, spec(&c, VerifyMode::Full, 1)).expect("submit");
     c.drain();
-    let a = SecretKey::from_bytes(&[41; 32]);
-    let b = SecretKey::from_bytes(&[42; 32]);
-    let d = SecretKey::from_bytes(&[43; 32]);
-    let e = SecretKey::from_bytes(&[44; 32]);
+    let a = NodeKey::from_bytes(&[41; 32]);
+    let b = NodeKey::from_bytes(&[42; 32]);
+    let d = NodeKey::from_bytes(&[43; 32]);
+    let e = NodeKey::from_bytes(&[44; 32]);
     let mut seen = Vec::new();
     for k in [&a, &b, &d, &e] {
-        seen.extend(c.admitted(0, k.public(), caps()));
+        seen.extend(c.admitted(0, k.public(), caps(), k.verify_key()));
     }
 
     // Full: two peer executions at once. Three distinct peers fail it in turn (the default

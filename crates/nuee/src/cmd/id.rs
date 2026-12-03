@@ -17,7 +17,8 @@ pub struct Args {
     pub force: bool,
 }
 
-/// Prints the EndpointId and fingerprint, creating the key on first use.
+/// Prints the machine id (EndpointId and signing key fingerprint) and the emoji fingerprint,
+/// creating the key on first use.
 pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let key = if ctx.global.ephemeral {
         ctx.secret()?
@@ -39,14 +40,21 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             config::load_or_create(&dir)?
         }
     };
-    let id = key.public();
-    let fp = nuee_proto::fingerprint(&id);
+    let node = nuee_proto::NodeKey::new(key);
+    let id = node.public();
+    let machine = super::group::machine_id(&node);
+    let fp = nuee_proto::fingerprint(id.as_bytes());
     ctx.ui.emit(
         "id",
-        json!({ "id": id.to_string(), "fingerprint": fp.to_vec() }),
+        json!({
+            "id": id.to_string(),
+            "key": nuee_proto::Signer::key_id(&node).to_string(),
+            "machine": machine,
+            "fingerprint": fp.to_vec(),
+        }),
     );
     if !ctx.ui.is_json() {
-        ctx.ui.say(&id.to_string());
+        ctx.ui.say(&machine);
         ctx.ui.say(&format!("fingerprint {}", fp.join(" ")));
     }
     Ok(ExitCode::SUCCESS)

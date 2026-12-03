@@ -5,7 +5,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
-use nuee_proto::EndpointId;
 use serde_json::{Map, Value, json};
 
 use crate::{exit, fail, qr};
@@ -125,7 +124,7 @@ impl Ui {
         &self,
         kind: &str,
         link: &str,
-        fingerprint_of: Option<&EndpointId>,
+        fingerprint_of: Option<&[u8; 32]>,
         qr_svg: Option<&Path>,
     ) -> anyhow::Result<()> {
         if let Some(path) = qr_svg {

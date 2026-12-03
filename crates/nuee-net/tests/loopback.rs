@@ -109,6 +109,7 @@ async fn worker_net(seed: u8, swarm: &Swarm) -> Net {
 fn link(swarm: &Swarm, secret: [u8; 16]) -> JobLink {
     JobLink {
         coordinator: swarm.net.id(),
+        key: swarm.net.key_id(),
         relay: BoundedString::new(),
         secret,
     }

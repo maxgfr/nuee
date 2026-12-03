@@ -95,7 +95,7 @@
 ✓ demo modules: embedded: mandelbrot, toy-trainer, optdigits; not embedded: skycmd-arena (build with --features embed-tasks)
 ✓ links: job, file and pin links round-trip
 ✓ manifest: manifest signatures and admission proofs hold
-✓ encryption: age encryption round-trips and detects tampering
+✓ encryption: pqbox-max encryption round-trips and refuses tampering and a wrong key
 ✓ swarm: in-memory swarm finished 6 tasks
 selftest ok</code></pre>
 <p>Launch the fractal demo:</p>
@@ -257,7 +257,7 @@ nuee group get - photos -o ./back</code></pre>
 <h2 id="how"><a href="#how">How it works</a></h2>
 
 <h3 id="network"><a href="#network">The network: iroh</a></h3>
-<p>Every peer is an <a href="https://iroh.computer">iroh</a> endpoint whose identity is an ed25519 public key. Connections are QUIC with TLS 1.3, and both ends authenticate with their keys, so a worker only ever talks to the key in its link. Command-line peers try a direct UDP path first; when there is none (a strict firewall, a browser), traffic goes through a relay. Browsers always go through a relay over a WebSocket. The relay forwards encrypted packets and cannot read them.</p>
+<p>Every peer is an <a href="https://iroh.computer">iroh</a> endpoint whose identity is an Ed25519 public key. Connections are QUIC with TLS 1.3, and both ends authenticate with their keys, so a worker only ever talks to the key in its link. This transport is classical cryptography, imposed by iroh; what nuee signs and encrypts itself goes through <a href="https://github.com/maxgfr/pqbox">pqbox</a> on top (see <a href="#crypto">Cryptography</a>). Command-line peers try a direct UDP path first; when there is none (a strict firewall, a browser), traffic goes through a relay. Browsers always go through a relay over a WebSocket. The relay forwards encrypted packets and cannot read them.</p>
 <p>Who sees which IP address: the relay operator sees the address of every peer connected to it, and when two command-line peers connect directly they see each other’s address. Other peers never see a browser’s address, except when the presenter turns on direct browser connections (WebRTC): then the presenter’s page and each participant who accepts see each other’s address. The default relays are run by n0 for development and hobby use; for anything else run your own with <code>nuee relay</code> or <code>nuee serve --anchor</code>.</p>
 
 <h3 id="link"><a href="#link">The link is a capability</a></h3>
@@ -265,8 +265,8 @@ nuee group get - photos -o ./back</code></pre>
 <table>
   <thead><tr><th scope="col">Letter</th><th scope="col">Link</th><th scope="col">Carries</th></tr></thead>
   <tbody>
-    <tr><td><code>J</code></td><td>Job swarm</td><td>the coordinator’s key, its relay, a 16-byte secret</td></tr>
-    <tr><td><code>F</code></td><td>File</td><td>up to 4 providers, the BLAKE3 hash and size of the ciphertext, a 16-byte access secret, the age decryption key</td></tr>
+    <tr><td><code>J</code></td><td>Job swarm</td><td>the coordinator’s endpoint key and the fingerprint of its pqbox signing key, its relay, a 16-byte secret</td></tr>
+    <tr><td><code>F</code></td><td>File</td><td>up to 4 providers, the BLAKE3 hash and size of the ciphertext, a 16-byte access secret, the 32-byte seed of the decryption key</td></tr>
     <tr><td><code>S</code></td><td>Static site</td><td>the same as <code>F</code>, opened as a site</td></tr>
     <tr><td><code>X</code></td><td>Exposed service, or an anchor</td><td>the host’s key, its relay, a 16-byte secret</td></tr>
     <tr><td><code>P</code></td><td>Pin</td><td>a file link without the key: enough to keep ciphertext, not to read it</td></tr>
@@ -278,7 +278,7 @@ nuee group get - photos -o ./back</code></pre>
 <p>A joining peer proves it holds the secret without sending it: it sends an HMAC-SHA256 of both peers’ keys, keyed with the secret. The coordinator recomputes it and compares in constant time; because both keys are inside, the proof is useless on any other connection. A peer has 5 seconds to say hello, at most 64 handshakes run at once, and five wrong proofs in a minute shut a peer out for a minute. With <code>--approve</code> (or “Approve each device before it joins” on the page) every admitted peer also waits for a yes or no, and reads none of the swarm’s blobs until the yes. A relay address a peer announces is used only if it is the coordinator’s own relay or an <code>https</code> address outside private, loopback and link-local ranges, and so is any relay a peer names for a stored copy; only a link you open yourself may point at a local relay. A swarm takes at most 256 peers.</p>
 
 <h3 id="leases"><a href="#leases">Jobs, tasks and leases</a></h3>
-<p>The coordinator signs a manifest for each job (kind, module hash, memory cap, number of tasks, verification policy, comparator, deadline) and sends it to every peer; workers refuse a manifest not signed by the key in their link. Workers say how many tasks they can take, and the coordinator hands out leases: one task, its input, a deadline. A worker runs it and returns the output with its signature. A task that fails (trap, out of memory, timeout) is handed to another peer, up to three attempts; a failure is never counted as cheating. A lease past its deadline is reassigned; the deadline is 60 seconds by default, then three times the peer’s median duration, between 5 seconds and 10 minutes. Outputs above 1 MiB travel as blobs that the coordinator fetches and checks against their hash. Workers apply their own limits on module size, memory, inputs and outputs whatever the manifest says, and keep at most 256 MiB of modules and assets between leases, only for the jobs they still hold.</p>
+<p>The coordinator signs a manifest for each job (kind, module hash, memory cap, number of tasks, verification policy, comparator, deadline) and sends it to every peer; workers refuse a manifest not signed by the pqbox key named in their link. Workers say how many tasks they can take, and the coordinator hands out leases: one task, its input, a deadline. A worker runs it and returns the output with its signature (ML-DSA-87 + ECDSA P-384, checked against the key it announced when it joined). A task that fails (trap, out of memory, timeout) is handed to another peer, up to three attempts; a failure is never counted as cheating. A lease past its deadline is reassigned; the deadline is 60 seconds by default, then three times the peer’s median duration, between 5 seconds and 10 minutes. Outputs above 1 MiB travel as blobs that the coordinator fetches and checks against their hash. Workers apply their own limits on module size, memory, inputs and outputs whatever the manifest says, and keep at most 256 MiB of modules and assets between leases, only for the jobs they still hold.</p>
 <p>Interrupted runs resume: outputs already in the output directory are kept, so the same command picks up where it stopped (<code>--no-resume</code> starts over).</p>
 
 <h3 id="verification"><a href="#verification">Verification</a></h3>
@@ -389,7 +389,7 @@ lr-3e-3  ok           0.2s  local            0.8900
 <p>Each entry is a different experiment, so sweeps use <code>verify = "none"</code>. Without <code>--allow-exec</code> only peers run the entries.</p>
 
 <h3 id="storage"><a href="#storage">Files and durable storage</a></h3>
-<p><code>nuee share</code> archives files and folders, encrypts the archive with <a href="https://age-encryption.org">age</a> before it leaves the machine (file names included), and serves it until Ctrl-C:</p>
+<p><code>nuee share</code> archives files and folders, encrypts the archive with <a href="https://github.com/maxgfr/pqbox">pqbox</a> before it leaves the machine (file names included), and serves it until Ctrl-C:</p>
 <pre class="command"><code>nuee share report.txt photos/</code></pre>
 <pre class="output"><code>https://maxgfr.github.io/nuee/#/F/AEAX7AQR4ZTK…
 serving 304467 bytes (encrypted) until Ctrl-C</code></pre>
@@ -535,8 +535,8 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
   <tbody>
     <tr><td>Contributor machines</td><td>WebAssembly with no imports, fixed feature list, memory, time and output caps that the worker enforces itself; WGSL validated before use; <code>exec</code> off unless the exact command is approved</td></tr>
     <tr><td>Result integrity</td><td>signed results, recomputation by the coordinator, canaries, bans with retroactive redo; tolerances stated where floats differ</td></tr>
-    <tr><td>Who you are talking to</td><td>the coordinator’s key is in the link and authenticated by TLS; manifests are signed; six symbols to compare aloud</td></tr>
-    <tr><td>Content</td><td>end-to-end encrypted QUIC, also through relays; files encrypted with age before they leave; pinners, store members and relays only see ciphertext</td></tr>
+    <tr><td>Who you are talking to</td><td>the coordinator’s key is in the link and authenticated by TLS; manifests are signed with the pqbox key the link names; six symbols to compare aloud</td></tr>
+    <tr><td>Content</td><td>end-to-end encrypted QUIC, also through relays; files encrypted with pqbox (ML-KEM-1024 + ECDH P-384, XChaCha20-Poly1305) before they leave; pinners, store members and relays only see ciphertext</td></tr>
     <tr><td>The web origin</td><td>strict Content Security Policy, Trusted Types, no <code>innerHTML</code>, no CDN, nothing secret in browser storage, hosted content never rendered in the origin</td></tr>
   </tbody>
 </table>
@@ -551,6 +551,18 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
   <li><strong>The fingerprint</strong> has 48 bits: it resists casual collisions, not a determined search against one fingerprint.</li>
 </ul>
 <p>The full threat model, with the code that implements each mitigation, is <a href="https://github.com/maxgfr/nuee/blob/main/docs/THREAT-MODEL.md">docs/THREAT-MODEL.md</a>; the wire format is <a href="https://github.com/maxgfr/nuee/blob/main/docs/PROTOCOL.md">docs/PROTOCOL.md</a>.</p>
+<h3 id="crypto"><a href="#crypto">Cryptography</a></h3>
+<p>Every encryption, signature and key derivation nuee performs itself goes through <a href="https://github.com/maxgfr/pqbox">pqbox</a>, with its default suite <code>pqbox-max</code>; nuee implements no primitive of its own.</p>
+<table>
+  <thead><tr><th scope="col">Use</th><th scope="col">Construction</th></tr></thead>
+  <tbody>
+    <tr><td>Shared files and sites</td><td>hybrid key exchange ML-KEM-1024 + ECDH P-384 (HKDF-SHA-256), then XChaCha20-Poly1305 in authenticated 64 KiB chunks</td></tr>
+    <tr><td>Results, manifests, group rosters</td><td>composite signatures ML-DSA-87 + ECDSA P-384</td></tr>
+    <tr><td>Admission proofs</td><td>HMAC-SHA-256, compared in constant time</td></tr>
+    <tr><td>Content addresses, link checksums</td><td>BLAKE3</td></tr>
+  </tbody>
+</table>
+<p>The hybrid schemes hold as long as either half holds, so a future quantum computer that breaks P-384 is not enough to read a shared file or forge a signature. The transport is not post-quantum: iroh’s Ed25519 identities, QUIC with TLS 1.3 and WebRTC DTLS are classical and imposed by those protocols. They protect job traffic and connection metadata; the files and signatures above do not depend on them.</p>
 <h3 id="disclosure"><a href="#disclosure">Reporting a vulnerability</a></h3>
 <p>Use GitHub private vulnerability reporting on <a href="https://github.com/maxgfr/nuee/security/advisories/new">maxgfr/nuee</a>, not a public issue. Include the affected version or commit, what an attacker needs, steps or a proof of concept, and the impact. Expect an acknowledgement within 72 hours. Only the latest release receives security fixes. Scope and details: <a href="https://github.com/maxgfr/nuee/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 </section>
@@ -709,7 +721,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
   <li>Train together and <code>demo:train</code> use the UCI Optical Recognition of Handwritten Digits data set (Alpaydin and Kaynak, 1998), under Creative Commons Attribution 4.0.</li>
   <li>The skycmd evaluation uses the s3-pico model of the <a href="https://github.com/maxgfr/skycmd">skycmd</a> project, under the Apache-2.0 licence.</li>
   <li>Browsers run the embedding and LLM models with a self-hosted copy of Transformers.js 4.3.1 (Apache-2.0) and ONNX Runtime Web (MIT). The models are sentence-transformers/all-MiniLM-L6-v2 and Qwen3.5-0.8B, downloaded from Hugging Face at pinned revisions.</li>
-  <li>Networking is <a href="https://iroh.computer">iroh</a> by n0; files are encrypted with <a href="https://age-encryption.org">age</a>.</li>
+  <li>Networking is <a href="https://iroh.computer">iroh</a> by n0; encryption and signatures use <a href="https://github.com/maxgfr/pqbox">pqbox</a>.</li>
 </ul>
 </section>
 </article>

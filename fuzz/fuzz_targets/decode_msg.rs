@@ -9,17 +9,19 @@ use libfuzzer_sys::fuzz_target;
 use nuee_proto::limits::{MAX_MANIFEST, MAX_MSG};
 use nuee_proto::{
     BoundedBytes, EndpointId, HttpRequest, HttpResponse, MAX_HTTP_MSG, Manifest, Msg, PinMsg,
-    SecretKey, Signature, SignedManifest, TcpMsg, decode_with_limit, encode_with_limit,
+    NodeKey, Signature, SignedManifest, TcpMsg, VerifyKey, decode_with_limit, encode_with_limit,
 };
 
-fn coordinator() -> &'static EndpointId {
-    static ID: OnceLock<EndpointId> = OnceLock::new();
-    ID.get_or_init(|| SecretKey::from_bytes(&[7; 32]).public())
+fn coordinator() -> &'static NodeKey {
+    static KEY: OnceLock<NodeKey> = OnceLock::new();
+    KEY.get_or_init(|| NodeKey::from_bytes(&[7; 32]))
 }
 
 /// Opening must never panic; a manifest that opens must pass its own checks.
 fn open(m: &SignedManifest) {
-    if let Ok(manifest) = m.open(coordinator()) {
+    let node = coordinator();
+    let id: EndpointId = node.public();
+    if let Ok(manifest) = m.open(&id, &node.key_id()) {
         assert!(manifest.check().is_ok());
     }
 }
@@ -64,13 +66,19 @@ fuzz_target!(|data: &[u8]| {
         black_box(manifest.check().is_ok());
     }
 
-    // Raw manifest bytes followed by a 64-byte signature, as `SignedManifest::open` sees them.
-    if let Some((body, sig)) = data.split_last_chunk::<64>()
+    // Key and signature parsers must reject arbitrary bytes without panicking.
+    black_box(VerifyKey::from_bytes(data).is_ok());
+    // A 2-byte length, the raw manifest bytes, then a signature, as `SignedManifest::open`
+    // sees them, under the coordinator's own key.
+    if let Some((len, rest)) = data.split_first_chunk::<2>()
+        && let Some((body, sig)) = rest.split_at_checked(usize::from(u16::from_be_bytes(*len)))
         && let Ok(bytes) = BoundedBytes::<MAX_MANIFEST>::try_from(body)
+        && let Ok(sig) = Signature::from_bytes(sig)
     {
         open(&SignedManifest {
             bytes,
-            sig: Signature::from_bytes(sig),
+            key: coordinator().verify_key(),
+            sig,
         });
     }
 });

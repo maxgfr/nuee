@@ -206,7 +206,7 @@ async fn wrong_key_and_wrong_access_are_reported() {
         .expect("share");
 
     let mut bad_key = share.link.clone();
-    // The low bits of byte 0 are cleared by X25519 clamping; flip a bit that matters.
+    // Any bit of the seed changes the derived key.
     bad_key.key[5] ^= 1;
     let res = get_bytes(&b.net, &b.hub, &bad_key, |_, _| {}).await;
     match res {
@@ -437,14 +437,9 @@ async fn pinned_share_outlives_its_provider() {
         share.link.pin_link()
     );
     let json = std::fs::read_to_string(&reg_path).expect("read");
-    assert!(
-        !json.contains(
-            &nuee_store::AgeKey(share.link.key)
-                .identity()
-                .to_public()
-                .to_string()
-        )
-    );
+    let key_hex: String = share.link.key.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!json.contains(&key_hex));
+    assert!(!json.contains(&format!("{:?}", share.link.key)));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -10,9 +10,27 @@ outside postcard (framing, signed messages, envelopes) have the byte order given
 
 ## 1. Transport and ALPNs
 
-Every peer is an iroh endpoint. Its identity (`EndpointId`) is an ed25519 public key; connections
+Every peer is an iroh endpoint. Its identity (`EndpointId`) is an Ed25519 public key; connections
 are QUIC with TLS 1.3 where both sides authenticate with their key, so the remote identity of a
-connection is known before the first byte of application data.
+connection is known before the first byte of application data. Both are imposed by iroh and are
+classical cryptography.
+
+Everything nuee itself encrypts or signs goes through [pqbox](https://github.com/maxgfr/pqbox)
+with its default suite `pqbox-max`, on top of that transport:
+
+| Use | pqbox |
+|---|---|
+| Manifests, results, rosters, delegations | composite signature ML-DSA-87 + ECDSA P-384 (both must verify) |
+| Shared files and sites | sealed box (ML-KEM-1024 + ECDH P-384 hybrid KEM, HKDF-SHA-256, XChaCha20-Poly1305) wrapping a file key, content in XChaCha20-Poly1305 chunks (7) |
+| Admission proofs | HMAC-SHA-256 |
+| Key derivation (signing keys, file keys, group secrets, challenges) | HKDF-SHA-256 |
+| Content hashes, link checksums, fingerprints | BLAKE3 (the hash iroh-blobs addresses content by) |
+
+A node's signing key is derived from its endpoint secret: `HKDF-SHA-256(ikm = secret, salt =
+"nuee/node-sign-key/0", info = counter (u32 BE))` expanded to the 80 bytes of a `pqbox-max`
+signing secret key (ML-DSA-87 seed and P-384 scalar); the counter starts at 0 and only moves on if
+the scalar is out of range. Links and rosters name a signing key by its `KeyId`, the SHA3-256
+fingerprint pqbox computes over the serialized public key.
 
 | ALPN | Constant | Purpose |
 |---|---|---|
@@ -57,7 +75,10 @@ Every variable-length field of a wire type uses one of:
 Nested unbounded collections (`Vec<Vec<_>>`) never appear in wire types.
 
 Fixed-size types: `Hash` = 32 raw bytes (BLAKE3), `EndpointId` = 32 bytes (must be a valid
-ed25519 point), `Signature` = 64 bytes, `[u8; N]` = N raw bytes.
+Ed25519 point), `KeyId` = 32 bytes, `[u8; N]` = N raw bytes. `VerifyKey` (2,695 bytes) and
+`Signature` (4,729 bytes) are postcard byte strings holding the pqbox serialization (`PQB`
+header included); only the `pqbox-max` suite is accepted, and a value of another suite, length or
+encoding fails to decode.
 
 ### 2.3 Stream framing
 
@@ -79,7 +100,7 @@ capped at `MAX_HELLO = 64 KiB`; later frames at `MAX_MSG`.
 A link holder proves knowledge of the 16-byte link secret without sending it:
 
 ```
-proof = HMAC-SHA256(key = secret, label || client_id (32) || server_id (32))
+proof = HMAC-SHA-256(key = secret, label || client_id (32) || server_id (32))   (pqbox::kdf)
 ```
 
 | Sub-protocol | Label |
@@ -91,16 +112,18 @@ proof = HMAC-SHA256(key = secret, label || client_id (32) || server_id (32))
 
 Binding both identities makes a proof useless on any other connection: a relay or a different
 coordinator cannot replay it. The server recomputes the MAC and compares with
-`hmac::Mac::verify_slice` (constant time). Secrets come from the OS random source
+`pqbox::kdf::hmac_sha256_verify` (constant time). Secrets come from the OS random source
 (`new_secret16`).
 
 ### 3.2 Handshake on `nuee/job/0`
 
-1. The worker opens one bidirectional stream and sends `Msg::Hello{version, proof, caps}`.
+1. The worker opens one bidirectional stream and sends `Msg::Hello{version, proof, caps, key}`,
+   `key` being its `pqbox-max` verification key.
 2. The coordinator, under `HELLO_TIMEOUT_MS = 5000`, checks `version == PROTO_VERSION` and the
    proof. At most `MAX_PENDING_UNAUTH = 64` handshakes run at once; more are closed at once.
    Five wrong proofs from one `EndpointId` within 60 s refuse it for 60 s (`nuee-net::admit`).
-3. On success the peer is admitted to the blob store and the core state machine receives it. The
+3. On success the peer is admitted to the blob store and the core state machine receives it with
+   its `key`. The
    coordinator answers `Pending` (manual approval mode) or `Welcome{..}`; a refusal is
    `Bye{Rejected}` or `Bye{Full}`.
 4. All later traffic flows on this same stream pair.
@@ -124,7 +147,7 @@ Variant order (= wire index):
 
 | # | Variant | Direction | Fields and caps |
 |---|---|---|---|
-| 0 | `Hello` | W→C | `version: u16`, `proof: [u8;32]`, `caps: Caps` |
+| 0 | `Hello` | W→C | `version: u16`, `proof: [u8;32]`, `caps: Caps`, `key: VerifyKey` |
 | 1 | `Pending` | C→W | none |
 | 2 | `Welcome` | C→W | `swarm: SwarmInfo`, `jobs: BoundedVec<SignedManifest,16>`, `webrtc: bool`, `stun: BoundedVec<BoundedString<256>,4>` |
 | 3 | `Job` | C→W | `SignedManifest` |
@@ -163,10 +186,11 @@ Supporting types:
 A worker signs every result:
 
 ```
-sig = ed25519_sign(worker_key, "nuee/result/0" || lease (u64 little-endian) || output_hash (32))
+sig = pqbox_sign(worker_key, "nuee/result/0" || lease (u64 little-endian) || output_hash (32))
 ```
 
-The coordinator checks it with the connection's remote identity (`verify_result`). For an inline
+The coordinator checks it with the key the worker announced in its `Hello` on this connection
+(`verify_result`); results that come back over a WebRTC lane are checked against the same key. For an inline
 payload it also checks `BLAKE3(bytes) == output_hash`; for a blob, `hash == output_hash` and the
 fetched bytes are hashed again. A bad signature or hash mismatch bans the peer.
 
@@ -209,8 +233,8 @@ A store member answers `Replicate`, `Release` and `List` from its coordinator on
 anyone else gets an empty `Pins`).
 
 Storage challenges use plain ranged iroh-blobs requests: the challenger picks a fresh 32-byte
-nonce, derives up to `k` chunk indices with `BLAKE3-keyed(nonce, "nuee/challenge/0" || size
-(u64 LE))` in XOF mode (each index `u64 LE mod chunk_count`, 1 KiB chunks), adds the last chunk,
+nonce, derives up to `k` chunk indices with `HKDF-SHA-256(ikm = nonce, info = "nuee/challenge/0"
+|| size (u64 LE))` expanded to `8k` bytes (each index `u64 LE mod chunk_count`, 1 KiB chunks), adds the last chunk,
 and verifies the returned ranges against the root hash (`nuee-store::challenge`).
 
 ### 5.2 `nuee/tcp/0` (`enum TcpMsg`)
@@ -246,9 +270,9 @@ same ALPN, the proof made with its admin secret (`docs/ANCHOR.md`).
 A job is described by a `Manifest`, encoded with postcard and signed by the coordinator:
 
 ```
-SignedManifest{bytes: BoundedBytes<64 KiB>, sig: Signature}
+SignedManifest{bytes: BoundedBytes<64 KiB>, key: VerifyKey, sig: Signature}
 bytes = postcard(Manifest)
-sig   = ed25519_sign(coordinator_key, "nuee/manifest/0" || bytes)
+sig   = pqbox_sign(coordinator_key, "nuee/manifest/0" || bytes)
 ```
 
 `Manifest{version: u16, job: u32, name: BoundedString<64>, kind: TaskKind, module: Option<Hash>,
@@ -268,7 +292,8 @@ Option<TrainSpec>, coordinator: EndpointId}`
   init: Hash, trainer: Wasm | Exec, codec: Int8Ef | F32, trim: f32, cos_min: f32,
   norm_max_ratio: f32}`
 
-`SignedManifest::open(coordinator)` verifies the signature first, then decodes, then requires
+`SignedManifest::open(coordinator, key_id)` requires `KeyId(key) == key_id` (the `key` of the
+`J` link, or of the keeper in the group's roster), verifies the signature, then decodes, then requires
 `manifest.coordinator == coordinator`, then runs `Manifest::check`:
 
 - `version == 0`;
@@ -294,21 +319,34 @@ refuse anything above them whatever the manifest says (`nuee-core::worker`).
 
 | K | Body | Fields |
 |---|---|---|
-| `J` | `JobLink` | `coordinator: EndpointId`, `relay: BoundedString<256>`, `secret: [u8;16]` |
+| `J` | `JobLink` | `coordinator: EndpointId`, `key: KeyId`, `relay: BoundedString<256>`, `secret: [u8;16]` |
 | `F` | `FileLink` | `providers: BoundedVec<Provider,4>`, `hash`, `size: u64`, `access: [u8;16]`, `key: [u8;32]` |
 | `S` | `FileLink` | same as `F`, served as a static site |
 | `X` | `ServiceLink` | `host: EndpointId`, `relay: BoundedString<256>`, `secret: [u8;16]` |
 | `P` | `PinLink` | `FileLink` without `key` |
-| `G` | `GroupLink` | `group: EndpointId`, `secret: [u8;16]`, `bootstrap: BoundedVec<Provider,4>` (at least one) |
-| `N` | `NameLink` | `group: EndpointId`, `public: [u8;16]`, `name: BoundedString<63>` (`a-z`, `0-9`, `-`), `keepers: BoundedVec<Provider,4>` (at least one) |
+| `G` | `GroupLink` | `group: KeyId`, `secret: [u8;16]`, `bootstrap: BoundedVec<Provider,4>` (at least one) |
+| `N` | `NameLink` | `group: KeyId`, `public: [u8;16]`, `name: BoundedString<63>` (`a-z`, `0-9`, `-`), `keepers: BoundedVec<Provider,4>` (at least one) |
 
-`key` is an age X25519 identity: whoever has an `F`/`S` link can decrypt; a `P` link only allows
-fetching ciphertext.
+`key` of a `J` link is the `KeyId` of the coordinator's signing key. `key` of an `F`/`S` link is a
+32-byte seed: whoever has the link can decrypt; a `P` link only allows fetching ciphertext. The
+seed is expanded with `HKDF-SHA-256(ikm = seed, salt = "nuee/file-key/0", info = counter (u32
+BE))` into the 112 bytes of a `pqbox-max` KEM secret key (ML-KEM-1024 seed and P-384 scalar). The
+encrypted content is:
+
+```
+sealed box (pqbox-max) of a fresh 32-byte file key, to the seed's KEM public key   (1,743 bytes)
+chunk_0 || ... || chunk_n
+chunk_i = pqbox AEAD XChaCha20-Poly1305 (file key, fresh 24-byte nonce) of 64 KiB of plaintext,
+          associated data "nuee/file/0" || i (u64 BE) || last (1 byte)
+```
+
+Every chunk but the last holds exactly 64 KiB; the last one is flagged and holds 0 to 64 KiB, so
+reordered, dropped, truncated or appended chunks fail to decrypt (`nuee-store::crypt`).
 
 PAYLOAD is uppercase RFC 4648 base32 without padding of:
 
 ```
-version (1 byte, = 1) || postcard(body) (at most MAX_LINK_BODY = 4096 bytes) || checksum (4 bytes)
+version (1 byte, = 2) || postcard(body) (at most MAX_LINK_BODY = 4096 bytes) || checksum (4 bytes)
 checksum = first 4 bytes of BLAKE3(version || postcard(body))
 ```
 
@@ -317,19 +355,24 @@ trims surrounding whitespace, keeps only what follows the last `#`, and accepts 
 letters. Errors are distinct so the UI can say something useful:
 
 - `Truncated`: empty, bad base32, shorter than version + checksum, or checksum mismatch;
-- `UnsupportedVersion(v)`: first byte is not 1;
+- `UnsupportedVersion(v)`: first byte is not 2;
 - `Corrupt`: checksum fine but the body does not decode, or an unknown kind letter;
 - `WrongKind`: a valid link of another kind (`P` given to `Link::parse`, or the reverse).
 
 ### 7.1 Groups
 
-A `G` link names a group by its key. `blake3::derive_key` of `secret` under the contexts
-`nuee group swarm secret 0` and `nuee group admin secret 0` gives, truncated to 16 bytes, the
-secrets of the group's `nuee/job/0` swarm and `nuee/http/0` API.
+A `G` link names a group by the `KeyId` of its signing key. That key is derived from a 32-byte
+group secret kept by the machine that created the group, like a node's (salt
+`"nuee/group-sign-key/0"`). `HKDF-SHA-256(ikm = secret, info = context)` of the link's `secret`
+under the contexts `nuee group swarm secret 0` and `nuee group admin secret 0` gives, 16 bytes
+long, the secrets of the group's `nuee/job/0` swarm and `nuee/http/0` API.
 
-`SignedRoster { bytes: postcard(Roster), sig }` (at most 64 KiB) is signed by the group key over
-`nuee/roster/0 || bytes`. `Roster { version, group, name, revision, members }`, each
-`Member { id, name, worker, store, keeper_rank: Option<u16> }`. Member ids and keeper ranks are
+`SignedRoster { bytes: postcard(Roster), key: VerifyKey, sig }` (bytes at most 64 KiB) is signed by
+the group key over `nuee/roster/0 || bytes`, and opened only if `KeyId(key)` is the link's
+`group`. `Roster { version, group: KeyId, name, revision, members }`, each
+`Member { id, key: KeyId, name, worker, store, keeper_rank: Option<u16> }`, `key` naming the
+member's signing key. `nuee id` prints a machine's id as `<EndpointId>.<KeyId>`, which
+`nuee group invite` takes. Member ids and keeper ranks are
 unique and at least one member is a keeper. A roster replaces another only with the same group and
 a higher revision.
 
@@ -352,8 +395,9 @@ slots, working, done}], jobs: [summary], running, files, sites: [{name, id}]}`: 
 `coordinates`, `keeper`, `member` or `submits`; `online` is null for a member that does no work;
 `slots`, `working` and `done` are null unless the member is connected to the swarm; `jobs` lists
 the newest 20 job summaries (5.3) and `files` counts the drive. `POST /delegate`
-`{member, sig: hex(postcard(Signature))}` lets the calling key act for `member`, a machine on the
-roster, which signed `nuee/delegate/0 || caller`. Delegations end when the roster changes. Every
+`{member, key: hex(VerifyKey), sig: hex(postcard(Signature))}` lets the calling key act for
+`member`, a machine on the roster whose `key` the roster names, which signed
+`nuee/delegate/0 || caller`. Delegations end when the roster changes. Every
 other route needs a caller on the roster or delegated by one. A member with `worker: false`, and
 any key it delegates, is not admitted to the swarm and only reaches `/jobs...`, `GET /status`,
 `GET /roster` and `GET /overview`.
@@ -375,7 +419,7 @@ becomes a tar of `out.log` and those paths).
 fingerprint = EMOJI[b0] .. EMOJI[b5], b = BLAKE3("nuee/fingerprint/0" || coordinator_id)
 ```
 
-48 bits taken from the coordinator's `EndpointId` only, rendered with a fixed table of 256
+48 bits taken from the coordinator's `EndpointId` only (a group's: its `KeyId`), rendered with a fixed table of 256
 emoji (`nuee-proto::fingerprint::EMOJI`). Both sides show it; users compare it aloud.
 
 ## 9. Task ABI

@@ -2,8 +2,8 @@
 
 use nuee_core::{Action, Coordinator, CoordinatorConfig, Event, JobSpec, Outcome};
 use nuee_proto::{
-    BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, Hash, Manifest, Msg, Payload,
-    SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, Hash, Manifest, Msg, NodeKey,
+    Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
 
 fn spec(c: &Coordinator) -> JobSpec {
@@ -60,13 +60,13 @@ fn a_banned_browser_peer_is_still_reported_as_a_browser() {
             verify_slots: 1,
             ..CoordinatorConfig::default()
         },
-        Box::new(SecretKey::from_bytes(&[3; 32])),
+        Box::new(NodeKey::from_bytes(&[3; 32])),
     );
     c.submit(0, spec(&c)).expect("submit");
     c.drain();
-    let tab_key = SecretKey::from_bytes(&[4; 32]);
+    let tab_key = NodeKey::from_bytes(&[4; 32]);
     let tab = tab_key.public();
-    c.admitted(0, tab, browser_caps());
+    c.admitted(0, tab, browser_caps(), tab_key.verify_key());
     let out = c.handle(0, tab, Msg::Want { slots: 1 });
     let lease = out
         .iter()

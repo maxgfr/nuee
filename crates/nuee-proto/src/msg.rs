@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::bounded::{BoundedBytes, BoundedString, BoundedVec};
-use crate::id::{EndpointId, Hash, Signature};
+use crate::id::{EndpointId, Hash, Signature, VerifyKey};
 use crate::limits::{
     MAX_ASSETS_PER_JOB, MAX_HTTP_BODY, MAX_HTTP_HEADERS, MAX_INLINE_INPUT, MAX_LINK_PROVIDERS,
     MAX_MSG, MAX_SIGNAL,
@@ -287,6 +287,8 @@ pub enum Msg {
         proof: [u8; 32],
         /// Worker capabilities.
         caps: Caps,
+        /// The worker's `pqbox-max` verification key, which signs its results.
+        key: VerifyKey,
     },
     /// Waiting for manual approval.
     Pending,
@@ -320,7 +322,7 @@ pub enum Msg {
         output_hash: Hash,
         /// Execution time.
         duration_ms: u32,
-        /// Worker signature over `lease || output_hash`.
+        /// Worker `pqbox-max` composite signature over `DOMAIN_RESULT || lease || output_hash`.
         sig: Signature,
     },
     /// Task failure.

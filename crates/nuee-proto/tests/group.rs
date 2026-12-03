@@ -1,13 +1,18 @@
 use nuee_proto::link::DEFAULT_BASE;
 use nuee_proto::*;
 
-fn key(n: u8) -> SecretKey {
-    SecretKey::from_bytes(&[n; 32])
+fn node(n: u8) -> NodeKey {
+    NodeKey::from_bytes(&[n; 32])
+}
+
+fn group_key(n: u8) -> SigningKey {
+    SigningKey::derive(&[n; 32], KEY_GROUP)
 }
 
 fn member(n: u8, keeper_rank: Option<u16>) -> Member {
     Member {
-        id: key(n).public(),
+        id: node(n).public(),
+        key: node(n).key_id(),
         name: BoundedString::try_from("machine").unwrap(),
         worker: true,
         store: false,
@@ -18,7 +23,7 @@ fn member(n: u8, keeper_rank: Option<u16>) -> Member {
 fn roster(revision: u64, members: Vec<Member>) -> Roster {
     Roster {
         version: PROTO_VERSION,
-        group: key(1).public(),
+        group: group_key(1).id(),
         name: BoundedString::try_from("lab").unwrap(),
         revision,
         members: members.try_into().unwrap(),
@@ -28,29 +33,57 @@ fn roster(revision: u64, members: Vec<Member>) -> Roster {
 #[test]
 fn a_signed_roster_opens_with_the_group_key_only() {
     let r = roster(1, vec![member(2, Some(0))]);
-    let signed = r.sign(&key(1)).unwrap();
-    assert_eq!(signed.open(&key(1).public()).unwrap(), r);
+    let signed = r.sign(&group_key(1)).unwrap();
+    assert_eq!(signed.open(&group_key(1).id()).unwrap(), r);
     assert!(matches!(
-        signed.open(&key(9).public()),
+        signed.open(&group_key(9).id()),
         Err(RosterError::BadSignature)
     ));
 }
 
 #[test]
+fn a_roster_with_a_swapped_key_or_signature_is_refused() {
+    let r = roster(1, vec![member(2, Some(0))]);
+    let signed = r.sign(&group_key(1)).unwrap();
+    let mut other = r.clone();
+    other.group = group_key(9).id();
+    let by_other = other.sign(&group_key(9)).unwrap();
+    let mut t = signed.clone();
+    t.key = by_other.key.clone();
+    assert!(matches!(
+        t.open(&group_key(1).id()),
+        Err(RosterError::BadSignature)
+    ));
+    let mut t = signed.clone();
+    t.sig = by_other.sig.clone();
+    assert!(matches!(
+        t.open(&group_key(1).id()),
+        Err(RosterError::BadSignature)
+    ));
+    let bytes = encode(&signed).unwrap();
+    assert_eq!(decode::<SignedRoster>(&bytes).unwrap(), signed);
+}
+
+#[test]
 fn only_the_group_key_can_sign() {
     let r = roster(1, vec![member(2, Some(0))]);
-    assert!(matches!(r.sign(&key(2)), Err(RosterError::WrongGroup)));
+    assert!(matches!(
+        r.sign(&group_key(2)),
+        Err(RosterError::WrongGroup)
+    ));
 }
 
 #[test]
 fn a_tampered_roster_is_refused() {
-    let mut signed = roster(1, vec![member(2, Some(0))]).sign(&key(1)).unwrap();
+    let mut signed = roster(1, vec![member(2, Some(0))])
+        .sign(&group_key(1))
+        .unwrap();
     let mut bytes = signed.bytes.as_slice().to_vec();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     signed.bytes = bytes.try_into().unwrap();
     assert!(matches!(
-        signed.open(&key(1).public()),
+        signed.open(&group_key(1).id()),
         Err(RosterError::BadSignature)
     ));
 }
@@ -62,7 +95,7 @@ fn inconsistent_rosters_are_refused() {
     let same_rank = roster(1, vec![member(2, Some(0)), member(3, Some(0))]);
     for r in [no_keeper, twice, same_rank] {
         assert!(matches!(r.check(), Err(RosterError::Invalid(_))));
-        assert!(r.sign(&key(1)).is_err());
+        assert!(r.sign(&group_key(1)).is_err());
     }
 }
 
@@ -73,7 +106,7 @@ fn keepers_come_preferred_first() {
         vec![member(2, Some(5)), member(3, None), member(4, Some(1))],
     );
     let ids: Vec<_> = r.keepers().iter().map(|m| m.id).collect();
-    assert_eq!(ids, vec![key(4).public(), key(2).public()]);
+    assert_eq!(ids, vec![node(4).public(), node(2).public()]);
 }
 
 #[test]
@@ -84,13 +117,13 @@ fn an_old_roster_cannot_replace_a_newer_one() {
     assert!(!old.replaces(&new));
     assert!(!new.replaces(&new));
     let mut other_group = roster(3, vec![member(3, Some(0))]);
-    other_group.group = key(8).public();
+    other_group.group = group_key(8).id();
     assert!(!other_group.replaces(&old));
 }
 
 fn group_link(bootstrap: Vec<Provider>) -> Link {
     Link::Group(GroupLink {
-        group: key(1).public(),
+        group: group_key(1).id(),
         secret: [4; 16],
         bootstrap: bootstrap.try_into().unwrap(),
     })
@@ -98,7 +131,7 @@ fn group_link(bootstrap: Vec<Provider>) -> Link {
 
 fn provider(n: u8) -> Provider {
     Provider {
-        id: key(n).public(),
+        id: node(n).public(),
         relay: Some(BoundedString::try_from("https://relay.example/").unwrap()),
     }
 }
@@ -114,7 +147,7 @@ fn a_group_link_round_trips() {
 
 fn name_link(name: &str, keepers: Vec<Provider>) -> Link {
     Link::Name(NameLink {
-        group: key(1).public(),
+        group: group_key(1).id(),
         public: [7; 16],
         name: BoundedString::try_from(name).unwrap(),
         keepers: keepers.try_into().unwrap(),
@@ -147,7 +180,7 @@ fn a_site_name_link_needs_a_keeper_and_a_plain_name() {
 #[test]
 fn the_secret_of_visitors_opens_nothing_else() {
     let link = GroupLink {
-        group: key(1).public(),
+        group: group_key(1).id(),
         secret: [4; 16],
         bootstrap: vec![provider(2)].try_into().unwrap(),
     };

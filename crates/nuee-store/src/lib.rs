@@ -1,6 +1,6 @@
 //! Encrypted file sharing over iroh-blobs.
 //!
-//! A share is a tar archive encrypted with age (X25519) and stored as one content-addressed
+//! A share is a tar archive encrypted with pqbox (suite `pqbox-max`) and stored as one content-addressed
 //! blob. Only peers that proved knowledge of the link's access secret on `nuee/job/0` may
 //! talk the blobs protocol with us, and only for the hashes they were admitted for; pushes
 //! are always refused.
@@ -17,7 +17,7 @@ pub mod share;
 use std::path::PathBuf;
 
 pub use crypt::{
-    AgeKey, decrypt, decrypt_bytes, encrypt, encrypt_bytes, pack_bytes, safe_components,
+    FileKey, decrypt, decrypt_bytes, encrypt, encrypt_bytes, pack_bytes, safe_components,
     unpack_bytes,
 };
 #[cfg(not(target_family = "wasm"))]

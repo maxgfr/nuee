@@ -424,7 +424,7 @@ fn status_js(s: &SwarmStatus) -> JsValue {
         .map(|p| -> JsValue {
             Obj::new()
                 .set("peer", id_js(&p.id))
-                .set("fingerprint", strings_js(&fingerprint_of(&p.id)))
+                .set("fingerprint", strings_js(&fingerprint_of(p.id.as_bytes())))
                 .set("browser", p.browser)
                 .set("slots", p.slots)
                 .set("inflight", p.inflight)
@@ -459,7 +459,7 @@ fn core_event(sink: &Sink, ev: Event) {
             "peerJoined",
             Obj::new()
                 .set("peer", id_js(&peer))
-                .set("fingerprint", strings_js(&fingerprint_of(&peer)))
+                .set("fingerprint", strings_js(&fingerprint_of(peer.as_bytes())))
                 .set("browser", caps.browser)
                 .set("slots", caps.cpu_slots),
         ),
@@ -467,7 +467,7 @@ fn core_event(sink: &Sink, ev: Event) {
             "peerPending",
             Obj::new()
                 .set("peer", id_js(&peer))
-                .set("fingerprint", strings_js(&fingerprint_of(&peer)))
+                .set("fingerprint", strings_js(&fingerprint_of(peer.as_bytes())))
                 .set("browser", caps.browser),
         ),
         Event::PeerLeft { peer } => sink.event("peerLeft", Obj::new().set("peer", id_js(&peer))),
@@ -605,7 +605,7 @@ fn worker_event(sink: &Sink, ev: WorkerEvent) {
                     .set("coordinator", id_js(&swarm.coordinator))
                     .set(
                         "fingerprint",
-                        strings_js(&fingerprint_of(&swarm.coordinator)),
+                        strings_js(&fingerprint_of(swarm.coordinator.as_bytes())),
                     )
                     .set("webrtc", webrtc)
                     .set("stun", strings_js(&stun)),
@@ -838,7 +838,7 @@ pub fn parse_link(link: &str) -> Result<JsValue, JsValue> {
     let mut o = Obj::new()
         .set("kind", info.kind)
         .set("peer", id_js(&info.peer))
-        .set("fingerprint", strings_js(&fingerprint_of(&info.peer)))
+        .set("fingerprint", strings_js(&fingerprint_of(&info.named)))
         .set("relay", info.relay);
     if let Some(h) = info.hash {
         o = o.set("hash", h);
@@ -855,7 +855,7 @@ pub fn parse_link(link: &str) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn fingerprint(endpoint_id: &str) -> Result<Vec<String>, JsValue> {
     let id = parse_id(endpoint_id).map_err(js_err)?;
-    Ok(fingerprint_of(&id))
+    Ok(fingerprint_of(id.as_bytes()))
 }
 
 /// SVG markup of a QR code; parse it with `DOMParser`, never `innerHTML`.
@@ -975,7 +975,7 @@ impl NueeNode {
     /// Six emoji of this node's id.
     #[wasm_bindgen(getter)]
     pub fn fingerprint(&self) -> Vec<String> {
-        fingerprint_of(&self.inner.net.id())
+        fingerprint_of(self.inner.net.id().as_bytes())
     }
 
     /// Home relay URL, empty when relays are disabled.
@@ -1148,6 +1148,7 @@ async fn host(
     let relay = relay_of(&net);
     let link = Link::Job(JobLink {
         coordinator: net.id(),
+        key: net.key_id(),
         relay: bounded(&relay, "the relay URL")?,
         secret,
     })
@@ -1183,7 +1184,7 @@ impl HostSession {
     /// Six emoji of the coordinator id, to compare with what workers see.
     #[wasm_bindgen(getter)]
     pub fn fingerprint(&self) -> Vec<String> {
-        fingerprint_of(&self.inner.net.id())
+        fingerprint_of(self.inner.net.id().as_bytes())
     }
 
     /// Number of the first job.
@@ -1537,14 +1538,14 @@ async fn publish_site(
     // The tab plays a group whose only keeper is itself: the name and the group's page work as
     // they do for a group of machines.
     let group = GroupLink {
-        group: names.id(),
+        group: names.key_id(),
         secret: nuee_proto::new_secret16().map_err(random_err)?,
         bootstrap: BoundedVec::try_from(vec![keeper.clone()])
             .map_err(|_| WebError::internal("one keeper"))?,
     };
     let public = group.public_secret();
     let link = Link::Name(NameLink {
-        group: names.id(),
+        group: names.key_id(),
         public,
         name: bounded(&name, "the name")?,
         keepers: BoundedVec::try_from(vec![keeper])

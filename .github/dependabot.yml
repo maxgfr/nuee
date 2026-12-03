@@ -3,9 +3,9 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       # The RustCrypto crates share the digest traits and must move together, majors included.
       rustcrypto:
@@ -23,14 +23,19 @@ updates:
           - signature
           - universal-hash
         update-types: [major, minor, patch]
+      # pqbox carries every cryptographic operation of nuee: its updates come alone.
+      pqbox:
+        patterns:
+          - pqbox
+        update-types: [major, minor, patch]
       cargo-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3
     ignore:
       # 10.x only renders with conventional-changelog-writer 9, and the latest
       # @semantic-release/release-notes-generator (14.1.1) still ships writer 8.
@@ -47,9 +52,9 @@ updates:
   - package-ecosystem: npm
     directory: /e2e
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3
     ignore:
       # WebKit 27.2 (Playwright 1.64) applies the page's style-src-attr 'none' to the inline
       # style of <select>'s own shadow tree, so every page with a <select> logs a CSP violation.
@@ -59,18 +64,18 @@ updates:
   - package-ecosystem: npm
     directory: /examples/app
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3
   - package-ecosystem: docker
     directory: /deploy
     schedule:
-      interval: weekly
+      interval: daily
     cooldown:
-      default-days: 7
+      default-days: 3

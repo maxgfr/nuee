@@ -24,8 +24,8 @@ use nuee_core::{
 };
 use nuee_proto::limits::{MAX_JOBS, MAX_MSG};
 use nuee_proto::{
-    ALPN_JOB, ByeReason, Caps, EndpointId, FailKind, Hash, JobLink, Lease, Manifest, Msg,
-    PROOF_HELLO, PROTO_VERSION, Payload, SecretKey,
+    ALPN_JOB, ByeReason, Caps, EndpointId, FailKind, Hash, JobLink, Lease, Manifest, Msg, NodeKey,
+    PROOF_HELLO, PROTO_VERSION, Payload, VerifyKey,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -374,6 +374,7 @@ enum CoordIn {
         peer: EndpointId,
         conn_id: u64,
         caps: Caps,
+        key: VerifyKey,
         tx: mpsc::UnboundedSender<Out>,
     },
     Inbound {
@@ -605,7 +606,7 @@ impl CoordinatorDriver {
         let (tx, rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let own = net.id();
-        let signer = net.endpoint().secret_key().clone();
+        let signer = net.node_key().clone();
         let task = CoordTask {
             core_cfg: Some(core_cfg),
             signer,
@@ -661,6 +662,7 @@ impl CoordinatorDriver {
                         version,
                         proof,
                         caps,
+                        key,
                     } => {
                         if version != PROTO_VERSION {
                             return Err(AdmitError::BadVersion(version));
@@ -668,14 +670,14 @@ impl CoordinatorDriver {
                         inner
                             .gate
                             .verify(PROOF_HELLO, &inner.secret, &peer, &inner.own, &proof)?;
-                        Ok((send, recv, caps))
+                        Ok((send, recv, caps, key))
                     }
                     _ => Err(AdmitError::Unexpected),
                 }
             })
             .await;
         drop(pending);
-        let (send, recv, caps) = match hello {
+        let (send, recv, caps, key) = match hello {
             Ok(h) => h,
             Err(e) => {
                 tracing::debug!(%peer, "admission failed: {e}");
@@ -708,6 +710,7 @@ impl CoordinatorDriver {
                 peer,
                 conn_id,
                 caps,
+                key,
                 tx: out_tx,
             })
             .is_err()
@@ -793,7 +796,7 @@ struct PeerConn {
 
 struct CoordTask {
     core_cfg: Option<CoordinatorConfig>,
-    signer: SecretKey,
+    signer: NodeKey,
     cfg: DriverConfig,
     exec: Arc<dyn TaskExec>,
     blobs: Arc<dyn BlobHub>,
@@ -842,6 +845,7 @@ impl CoordTask {
                     peer,
                     conn_id,
                     caps,
+                    key,
                     tx,
                 } => {
                     if let Some(old) = self.peers.insert(peer, PeerConn { conn_id, tx }) {
@@ -850,10 +854,10 @@ impl CoordTask {
                             tracing::trace!("old connection already gone");
                         }
                         let mut a = core.disconnected(now, peer);
-                        a.extend(core.admitted(now, peer, caps));
+                        a.extend(core.admitted(now, peer, caps, key));
                         a
                     } else {
-                        core.admitted(now, peer, caps)
+                        core.admitted(now, peer, caps, key)
                     }
                 }
                 CoordIn::Inbound { peer, conn_id, msg } => {
@@ -1413,6 +1417,7 @@ pub async fn join_with(
 ) -> Result<WorkerHandle, JoinError> {
     let mut on_pending = Some(on_pending);
     let coord = link.coordinator;
+    let link_key = link.key;
     if let Some(url) = relay_url(link.relay.as_str()) {
         net.add_peer(coord, Some(url), Vec::new());
     }
@@ -1422,9 +1427,9 @@ pub async fn join_with(
         .await
         .map_err(|e| JoinError::Handshake(e.to_string()))?;
     let own = net.id();
-    let signer = net.endpoint().secret_key().clone();
+    let signer = net.node_key().clone();
     let proof = nuee_proto::proof(PROOF_HELLO, &link.secret, &own, &coord);
-    let hello = Worker::new(cfg.clone(), coord, Box::new(signer.clone())).hello(proof);
+    let hello = Worker::new(cfg.clone(), coord, link.key, Box::new(signer.clone())).hello(proof);
     send_msg(&mut send, &hello)
         .await
         .map_err(|e| JoinError::Handshake(e.to_string()))?;
@@ -1509,7 +1514,7 @@ pub async fn join_with(
         lane_tx: None,
     };
     spawn_owner("nuee-worker", move || {
-        let worker = Worker::new(cfg, coord, Box::new(signer));
+        let worker = Worker::new(cfg, coord, link_key, Box::new(signer));
         task.run(worker, first, rx)
     })
     .map_err(|e| JoinError::Handshake(e.to_string()))?;
@@ -1792,7 +1797,7 @@ mod tests {
             deadline_ms: 1000,
             exec: None,
             train: None,
-            coordinator: SecretKey::from_bytes(&[1; 32]).public(),
+            coordinator: nuee_proto::SecretKey::from_bytes(&[1; 32]).public(),
         }
     }
 

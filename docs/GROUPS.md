@@ -19,13 +19,17 @@ On every other machine, give its id to the group's creator:
 
 ```console
 $ nuee id
-5b4e4a16f96e1dcf...
+5b4e4a16f96e1dcf....9c03e1a7d2b4f8e6...
 ```
+
+The id has two parts: the machine's endpoint id and, after the dot, the fingerprint of its
+`pqbox-max` signing key, which the roster records so that the machine's signatures can be
+checked.
 
 The creator adds it (`--keeper` lets it coordinate later, and prints a link that lists it too):
 
 ```sh
-nuee group invite - 5b4e4a16f96e1dcf... --name alice-laptop --keeper
+nuee group invite - 5b4e4a16f96e1dcf....9c03e1a7d2b4f8e6... --name alice-laptop --keeper
 ```
 
 Then that machine stays in the group until Ctrl-C:

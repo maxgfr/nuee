@@ -12,10 +12,11 @@ use std::time::Duration;
 use iroh::RelayUrl;
 use nuee_exec::RepoRule;
 use nuee_net::{Net, RelayChoice};
-use nuee_proto::limits::{MAX_LINK_PROVIDERS, MAX_ROSTER};
+use nuee_proto::limits::{MAX_LINK_PROVIDERS, MAX_SIGNED_ROSTER};
 use nuee_proto::{
-    BoundedString, BoundedVec, DOMAIN_DELEGATE, EndpointId, GroupLink, JobLink, Link, Manifest,
-    Member, NameLink, PROTO_VERSION, Provider, Roster, SecretKey, ServiceLink, SignedRoster,
+    BoundedString, BoundedVec, DOMAIN_DELEGATE, EndpointId, GroupLink, JobLink, KEY_GROUP, KeyId,
+    Link, Manifest, Member, NameLink, NodeKey, PROTO_VERSION, Provider, Roster, ServiceLink,
+    SignedRoster, SigningKey,
 };
 use nuee_store::{HubConfig, StoreHub};
 use serde_json::{Value, json};
@@ -310,10 +311,25 @@ fn parse_link(text: &str) -> anyhow::Result<GroupLink> {
     }
 }
 
+/// A machine id as `nuee id` prints it: `<endpoint id>.<signing key id>`. Commands that only
+/// name a machine of the roster also take the endpoint id alone.
+fn parse_machine(text: &str) -> anyhow::Result<(EndpointId, Option<KeyId>)> {
+    let bad = || fail(exit::USAGE, format!("{text:?} is not a machine id"));
+    let text = text.trim();
+    let (id, key) = match text.split_once('.') {
+        Some((id, key)) => (id, Some(key.parse().map_err(|_| bad())?)),
+        None => (text, None),
+    };
+    Ok((id.parse().map_err(|_| bad())?, key))
+}
+
 fn parse_id(text: &str) -> anyhow::Result<EndpointId> {
-    text.trim()
-        .parse()
-        .map_err(|_| fail(exit::USAGE, format!("{text:?} is not a machine id")))
+    parse_machine(text).map(|(id, _)| id)
+}
+
+/// The machine id `nuee id` prints: the endpoint id and the fingerprint of its signing key.
+pub(crate) fn machine_id(key: &NodeKey) -> String {
+    format!("{}.{}", key.public(), key.key_id())
 }
 
 fn name_of(text: &str) -> anyhow::Result<BoundedString<64>> {
@@ -321,7 +337,7 @@ fn name_of(text: &str) -> anyhow::Result<BoundedString<64>> {
         .map_err(|_| fail(exit::USAGE, format!("{text:?} is longer than 64 bytes")))
 }
 
-fn roster_path(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<PathBuf> {
+fn roster_path(ctx: &Ctx, group: &KeyId) -> anyhow::Result<PathBuf> {
     Ok(ctx
         .data_dir()?
         .join("groups")
@@ -329,7 +345,7 @@ fn roster_path(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<PathBuf> {
         .join("roster.bin"))
 }
 
-fn key_path(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<PathBuf> {
+fn key_path(ctx: &Ctx, group: &KeyId) -> anyhow::Result<PathBuf> {
     Ok(config::config_dir(ctx.global.config_dir.as_deref())?
         .join("groups")
         .join(group.to_string())
@@ -346,24 +362,24 @@ fn write_in_private_dir(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<
     serve::write_private(path, bytes)
 }
 
-fn save_roster(ctx: &Ctx, group: &EndpointId, signed: &SignedRoster) -> anyhow::Result<()> {
+fn save_roster(ctx: &Ctx, group: &KeyId, signed: &SignedRoster) -> anyhow::Result<()> {
     write_in_private_dir(&roster_path(ctx, group)?, &nuee_proto::encode(signed)?)
 }
 
 /// The roster kept on this machine, checked against the group key.
-fn load_roster(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<Option<(SignedRoster, Roster)>> {
+fn load_roster(ctx: &Ctx, group: &KeyId) -> anyhow::Result<Option<(SignedRoster, Roster)>> {
     let path = roster_path(ctx, group)?;
     if !path.exists() {
         return Ok(None);
     }
     let bytes = std::fs::read(&path)
         .map_err(|e| fail(exit::ERROR, format!("cannot read {}: {e}", path.display())))?;
-    let signed: SignedRoster = nuee_proto::decode_with_limit(&bytes, MAX_ROSTER + 128)?;
+    let signed: SignedRoster = nuee_proto::decode_with_limit(&bytes, MAX_SIGNED_ROSTER)?;
     let roster = signed.open(group)?;
     Ok(Some((signed, roster)))
 }
 
-fn owner_key(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<SecretKey> {
+fn owner_key(ctx: &Ctx, group: &KeyId) -> anyhow::Result<SigningKey> {
     let path = key_path(ctx, group)?;
     let refused = || {
         fail(
@@ -373,7 +389,11 @@ fn owner_key(ctx: &Ctx, group: &EndpointId) -> anyhow::Result<SecretKey> {
     };
     let bytes = std::fs::read(&path).map_err(|_| refused())?;
     let bytes: [u8; 32] = bytes.try_into().map_err(|_| refused())?;
-    Ok(SecretKey::from_bytes(&bytes))
+    let key = SigningKey::derive(&bytes, KEY_GROUP);
+    if key.id() != *group {
+        return Err(refused());
+    }
+    Ok(key)
 }
 
 /// An endpoint that may act for this machine on the coordinating keeper, and that keeper.
@@ -428,10 +448,11 @@ pub(crate) async fn name_link(
 
 /// Lets the throwaway key of `net` act for this machine on `target`.
 pub(crate) async fn delegate(net: &Net, target: &ServiceLink, ctx: &Ctx) -> anyhow::Result<()> {
-    let key = ctx.secret()?;
+    let key = ctx.node_key()?;
     let sig = nuee_proto::sign_domain(&key, DOMAIN_DELEGATE, net.id().as_bytes());
     let body = json!({
         "member": key.public().to_string(),
+        "key": serve::hex(&key.verify_key().to_bytes()),
         "sig": serve::hex(&nuee_proto::encode(&sig)?),
     });
     let (status, value) = serve::admin(net, target, "POST", "/delegate", Some(&body)).await?;
@@ -717,7 +738,7 @@ async fn ask(net: &Net, link: &GroupLink, target: &ServiceLink) -> Option<Signed
         return None;
     }
     let bytes = serve::unhex(value["roster"].as_str()?)?;
-    let signed: SignedRoster = nuee_proto::decode_with_limit(&bytes, MAX_ROSTER + 128).ok()?;
+    let signed: SignedRoster = nuee_proto::decode_with_limit(&bytes, MAX_SIGNED_ROSTER).ok()?;
     signed.open(&link.group).ok()?;
     Some(signed)
 }
@@ -773,9 +794,11 @@ async fn newest_roster(
 }
 
 async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
-    let key = config::fresh_key()?;
-    let group = key.public();
-    let me = ctx.secret()?.public();
+    let seed = config::fresh_key()?.to_bytes();
+    let key = SigningKey::derive(&seed, KEY_GROUP);
+    let group = key.id();
+    let node = ctx.node_key()?;
+    let me = node.public();
     let net = ctx.online_net().await?;
     let relay = Ctx::relay_string(&net);
     let roster = Roster {
@@ -785,6 +808,7 @@ async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         revision: 1,
         members: vec![Member {
             id: me,
+            key: node.key_id(),
             name: name_of("first keeper")?,
             worker: true,
             store: false,
@@ -794,7 +818,7 @@ async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         .map_err(|_| anyhow::anyhow!("one member fits"))?,
     };
     let signed = roster.sign(&key)?;
-    write_in_private_dir(&key_path(ctx, &group)?, &key.to_bytes())?;
+    write_in_private_dir(&key_path(ctx, &group)?, &seed)?;
     save_roster(ctx, &group, &signed)?;
     let link = Link::Group(GroupLink {
         group,
@@ -806,7 +830,7 @@ async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     ctx.ui.show_link(
         "group",
         &link.to_url(&ctx.global.web_base),
-        Some(&group),
+        Some(group.as_bytes()),
         None,
     )?;
     ctx.ui.note(&format!(
@@ -890,9 +914,18 @@ async fn invite(
     ctx: &Ctx,
 ) -> anyhow::Result<ExitCode> {
     let mut link = parse_link(link_text)?;
-    let id = parse_id(id)?;
+    let (id, key) = parse_machine(id)?;
+    let key = key.ok_or_else(|| {
+        fail(
+            exit::USAGE,
+            "give the full machine id that `nuee id` prints (<id>.<signing key>)",
+        )
+    })?;
     let name = name_of(name)?;
-    let roster = change_roster(&link, ctx, |members| add_member(members, id, name, keeper)).await?;
+    let roster = change_roster(&link, ctx, |members| {
+        add_member(members, id, key, name, keeper)
+    })
+    .await?;
     ctx.ui.emit(
         "invited",
         json!({ "id": id.to_string(), "revision": roster.revision, "keeper": keeper }),
@@ -905,7 +938,7 @@ async fn invite(
             ctx.ui.show_link(
                 "group",
                 &Link::Group(link.clone()).to_url(&ctx.global.web_base),
-                Some(&link.group),
+                Some(link.group.as_bytes()),
                 None,
             )?;
         }
@@ -921,6 +954,7 @@ async fn invite(
 fn add_member(
     members: &mut Vec<Member>,
     id: EndpointId,
+    key: KeyId,
     name: BoundedString<64>,
     keeper: bool,
 ) -> anyhow::Result<()> {
@@ -934,6 +968,7 @@ fn add_member(
         .map(|r| r + 1);
     members.push(Member {
         id,
+        key,
         name,
         worker: true,
         store: false,
@@ -964,8 +999,9 @@ async fn host(
     owner_key(ctx, &link.group)?;
     let key = config::fresh_key()?;
     let id = key.public();
+    let key_id = NodeKey::new(key.clone()).key_id();
     let roster = change_roster(&link, ctx, |members| {
-        add_member(members, id, name.clone(), true)
+        add_member(members, id, key_id, name.clone(), true)
     })
     .await?;
     let relay = group_relay(&link).unwrap_or_default();
@@ -1016,7 +1052,8 @@ async fn host(
             "both files hold the server's key: keep them secret and delete them once it runs",
         );
         ctx.ui.say("the group's link now also lists the server:");
-        ctx.ui.show_link("group", &url, Some(&link.group), None)?;
+        ctx.ui
+            .show_link("group", &url, Some(link.group.as_bytes()), None)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1026,10 +1063,12 @@ async fn ci_key(link_text: &str, name: &str, ctx: &Ctx) -> anyhow::Result<ExitCo
     let link = parse_link(link_text)?;
     let key = config::fresh_key()?;
     let id = key.public();
+    let key_id = NodeKey::new(key.clone()).key_id();
     let name = name_of(name)?;
     let roster = change_roster(&link, ctx, |members| {
         members.push(Member {
             id,
+            key: key_id,
             name,
             worker: false,
             store: false,
@@ -1224,7 +1263,7 @@ fn status_lines(
         "{} · roster revision {} · fingerprint {}",
         roster.name,
         roster.revision,
-        nuee_proto::fingerprint_string(&link.group)
+        nuee_proto::fingerprint_string(link.group.as_bytes())
     )];
     let seen = |id: &EndpointId| {
         overview.and_then(|o| {
@@ -1447,7 +1486,7 @@ async fn up(args: UpArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut held_back = false;
     ctx.ui.say(&format!(
         "group fingerprint {}  (compare with the group's other machines)",
-        nuee_proto::fingerprint_string(&link.group)
+        nuee_proto::fingerprint_string(link.group.as_bytes())
     ));
     loop {
         let net = match control_net(ctx, &link).await {
@@ -1553,8 +1592,17 @@ async fn up(args: UpArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         }
         held_back = false;
 
+        let Some(leader_key) = roster.member(&leader).map(|m| m.key) else {
+            ctx.ui
+                .note("the coordinating keeper is not in the roster; waiting");
+            if pause(ctx).await {
+                return Ok(ExitCode::SUCCESS);
+            }
+            continue;
+        };
         let job = Link::Job(JobLink {
             coordinator: leader,
+            key: leader_key,
             relay: BoundedString::try_from(relay.as_str())
                 .map_err(|_| fail(exit::USAGE, "relay URL too long"))?,
             secret: link.swarm_secret(),

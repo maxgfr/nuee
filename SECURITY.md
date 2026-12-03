@@ -27,12 +27,19 @@ In scope:
   `crates/nuee-web`);
 - the wire protocol (`docs/PROTOCOL.md`): admission, signatures, links, manifests, bounded
   decoding;
+- the use of cryptography: nuee does all its own encryption, signing and key derivation through
+  [pqbox](https://github.com/maxgfr/pqbox) (suite `pqbox-max`: ML-KEM-1024 + ECDH P-384,
+  XChaCha20-Poly1305, ML-DSA-87 + ECDSA P-384), on top of the classical iroh transport (Ed25519
+  identities, QUIC with TLS 1.3). Bugs inside pqbox itself are best reported to pqbox;
 - task isolation: a task module or an `exec` job escaping the limits described in
   `docs/THREAT-MODEL.md`;
 - the `nuee relay` server shipped with the tool.
 
 Out of scope, or accepted by design (see `docs/THREAT-MODEL.md` for the reasoning):
 
+- **The transport is not post-quantum.** iroh's Ed25519 identities and QUIC/TLS 1.3, and WebRTC
+  DTLS, are imposed by those protocols. Shared files and every signature nuee checks use
+  `pqbox-max` on top, but job traffic and metadata rely on the classical transport.
 - **Relay operators see IP addresses.** Traffic through an iroh relay is end-to-end encrypted,
   but the relay sees which endpoints connect and, for browsers, their IP address. The n0 public
   relays are meant for development and hobby use; run your own relay (`nuee relay`) for anything

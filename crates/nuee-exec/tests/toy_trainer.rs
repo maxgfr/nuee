@@ -153,7 +153,7 @@ fn same_lease_same_bytes() {
     let a = t.run(&lease);
     let b = t.run(&lease);
     assert_eq!(a, b);
-    assert_eq!(blake3::hash(&a), blake3::hash(&b));
+    assert_eq!(nuee_proto::Hash::of(&a), nuee_proto::Hash::of(&b));
     let (delta, loss) = nuee_train::split_output(&a).expect("loss trailer");
     assert!(loss.is_finite() && loss > 0.0, "loss {loss}");
     let delta = nuee_train::decode_delta(delta, &init.layout()).expect("F32 delta");

@@ -3,7 +3,7 @@
 use nuee_core::{Action, Coordinator, CoordinatorConfig, CoreError, Event, JobSpec, Outcome};
 use nuee_proto::limits::MAX_JOBS;
 use nuee_proto::{
-    BoundedBytes, BoundedString, BoundedVec, Comparator, Hash, Manifest, Payload, SecretKey,
+    BoundedBytes, BoundedString, BoundedVec, Comparator, Hash, Manifest, NodeKey, Payload,
     TaskKind, VerifyMode, VerifyPolicy,
 };
 
@@ -55,7 +55,7 @@ fn only_finished_jobs_are_forgotten_and_their_slot_is_reused() {
         local_slots: 1,
         ..CoordinatorConfig::default()
     };
-    let mut c = Coordinator::new(cfg, Box::new(SecretKey::from_bytes(&[7; 32])));
+    let mut c = Coordinator::new(cfg, Box::new(NodeKey::from_bytes(&[7; 32])));
     let mut jobs = Vec::new();
     let mut started = Vec::new();
     for i in 0..MAX_JOBS {

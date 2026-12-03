@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use nuee_proto::limits::{MAX_INLINE_OUTPUT, MAX_JOBS, MAX_SIGNAL};
 use nuee_proto::{
-    BoundedBytes, BoundedString, Caps, EndpointId, FailKind, Hash, Lease, LocalLimits, Manifest,
-    Msg, PROTO_VERSION, Payload, RtcSignal, SignedManifest, Signer, sign_result,
+    BoundedBytes, BoundedString, Caps, EndpointId, FailKind, Hash, KeyId, Lease, LocalLimits,
+    Manifest, Msg, PROTO_VERSION, Payload, RtcSignal, SignedManifest, Signer, sign_result,
 };
 
 use crate::events::{RtcKind, WorkerAction, WorkerEvent};
@@ -30,6 +30,8 @@ struct Running {
 pub struct Worker {
     cfg: WorkerConfig,
     coordinator: EndpointId,
+    /// Fingerprint of the coordinator's signing key, from the link.
+    coordinator_key: KeyId,
     signer: Box<dyn Signer>,
     jobs: BTreeMap<u32, Arc<Manifest>>,
     running: BTreeMap<u64, Running>,
@@ -59,12 +61,19 @@ fn payload_size(p: &Payload) -> u64 {
 }
 
 impl Worker {
-    /// Creates a worker for the swarm of `coordinator`.
-    pub fn new(cfg: WorkerConfig, coordinator: EndpointId, signer: Box<dyn Signer>) -> Self {
+    /// Creates a worker for the swarm of `coordinator`, whose manifests must be signed by the
+    /// key `coordinator_key` names.
+    pub fn new(
+        cfg: WorkerConfig,
+        coordinator: EndpointId,
+        coordinator_key: KeyId,
+        signer: Box<dyn Signer>,
+    ) -> Self {
         let slots = cfg.caps.cpu_slots;
         Self {
             cfg,
             coordinator,
+            coordinator_key,
             signer,
             jobs: BTreeMap::new(),
             running: BTreeMap::new(),
@@ -81,6 +90,7 @@ impl Worker {
             version: PROTO_VERSION,
             proof,
             caps: self.cfg.caps.clone(),
+            key: self.signer.verify_key(),
         }
     }
 
@@ -116,7 +126,7 @@ impl Worker {
     }
 
     fn add_job(&mut self, signed: &SignedManifest, out: &mut Vec<WorkerAction>) {
-        match signed.open(&self.coordinator) {
+        match signed.open(&self.coordinator, &self.coordinator_key) {
             Ok(m) => {
                 if !self.jobs.contains_key(&m.job) && self.jobs.len() >= MAX_JOBS {
                     // Job numbers only grow and a coordinator holds at most MAX_JOBS live

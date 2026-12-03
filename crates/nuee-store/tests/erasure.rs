@@ -488,6 +488,7 @@ async fn a_lost_shard_is_rebuilt_and_the_set_still_downloads() {
     let coord = bind(120).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [120; 16],
     };
@@ -772,6 +773,7 @@ async fn six_store_members_place_a_four_plus_two_set() {
     let coord = bind(150).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [150; 16],
     };

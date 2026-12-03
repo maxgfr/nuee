@@ -27,7 +27,7 @@ with its default suite `pqbox-max`, on top of that transport:
 | Content hashes, link checksums, fingerprints | BLAKE3 (the hash iroh-blobs addresses content by) |
 
 A node's signing key is derived from its endpoint secret: `HKDF-SHA-256(ikm = secret, salt =
-"nuee/node-sign-key/0", info = counter (u32 BE))` expanded to the 80 bytes of a `pqbox-max`
+"nuee/v1/node-sign-key", info = counter (u32 BE))` expanded to the 80 bytes of a `pqbox-max`
 signing secret key (ML-DSA-87 seed and P-384 scalar); the counter starts at 0 and only moves on if
 the scalar is out of range. Links and rosters name a signing key by its `KeyId`, the SHA3-256
 fingerprint pqbox computes over the serialized public key.
@@ -105,10 +105,10 @@ proof = HMAC-SHA-256(key = secret, label || client_id (32) || server_id (32))   
 
 | Sub-protocol | Label |
 |---|---|
-| `nuee/job/0` | `nuee/hello/0` (`PROOF_HELLO`) |
-| `nuee/pin/0` | `nuee/pin-hello/0` (`PROOF_PIN`) |
-| `nuee/tcp/0` | `nuee/tcp-hello/0` (`PROOF_TCP`) |
-| `nuee/http/0` | `nuee/http-hello/0` (`PROOF_HTTP`) |
+| `nuee/job/0` | `nuee/v1/hello` (`PROOF_HELLO`) |
+| `nuee/pin/0` | `nuee/v1/pin-hello` (`PROOF_PIN`) |
+| `nuee/tcp/0` | `nuee/v1/tcp-hello` (`PROOF_TCP`) |
+| `nuee/http/0` | `nuee/v1/http-hello` (`PROOF_HTTP`) |
 
 Binding both identities makes a proof useless on any other connection: a relay or a different
 coordinator cannot replay it. The server recomputes the MAC and compares with
@@ -186,7 +186,7 @@ Supporting types:
 A worker signs every result:
 
 ```
-sig = pqbox_sign(worker_key, "nuee/result/0" || lease (u64 little-endian) || output_hash (32))
+sig = pqbox_sign(worker_key, "nuee/v1/result" || lease (u64 little-endian) || output_hash (32))
 ```
 
 The coordinator checks it with the key the worker announced in its `Hello` on this connection
@@ -202,7 +202,7 @@ A `Fail` is never treated as a verification mismatch.
 
 | # | Variant | Fields |
 |---|---|---|
-| 0 | `Hello` | `version: u16`, `proof: [u8;32]` (label `nuee/pin-hello/0`) |
+| 0 | `Hello` | `version: u16`, `proof: [u8;32]` (label `nuee/v1/pin-hello`) |
 | 1 | `Replicate` | `hash`, `size: u64`, `providers: BoundedVec<Provider,4>`, `access: [u8;16]`, `ttl_s: u32` |
 | 2 | `Release` | `hash` |
 | 3 | `List` | none |
@@ -216,7 +216,7 @@ A `Fail` is never treated as a verification mismatch.
 
 `Provider{id: EndpointId, relay: Option<BoundedString<256>>}`. Pinners only ever receive
 ciphertext and the pin link (no decryption key). Replication orders signed by a coordinator use
-the domain `nuee/pin/0` (`DOMAIN_PIN`).
+the domain `nuee/v1/pin` (`DOMAIN_PIN`).
 
 Sessions (`nuee-store::durable`): the client opens one bidirectional stream and sends
 `Hello{version, proof}` with the swarm secret. A sharer sends one `Replicate` per wanted copy
@@ -233,13 +233,13 @@ A store member answers `Replicate`, `Release` and `List` from its coordinator on
 anyone else gets an empty `Pins`).
 
 Storage challenges use plain ranged iroh-blobs requests: the challenger picks a fresh 32-byte
-nonce, derives up to `k` chunk indices with `HKDF-SHA-256(ikm = nonce, info = "nuee/challenge/0"
+nonce, derives up to `k` chunk indices with `HKDF-SHA-256(ikm = nonce, info = "nuee/v1/challenge"
 || size (u64 LE))` expanded to `8k` bytes (each index `u64 LE mod chunk_count`, 1 KiB chunks), adds the last chunk,
 and verifies the returned ranges against the root hash (`nuee-store::challenge`).
 
 ### 5.2 `nuee/tcp/0` (`enum TcpMsg`)
 
-`Hello{version, proof}` (label `nuee/tcp-hello/0`) → `Ready` or `Refused{reason:
+`Hello{version, proof}` (label `nuee/v1/tcp-hello`) → `Ready` or `Refused{reason:
 BoundedString<128>}`.
 
 On both `nuee/tcp/0` and `nuee/http/0`, a connection none of whose streams has proved the
@@ -251,13 +251,13 @@ refused at once). After `Ready` the stream carries raw bytes in both directions,
 ### 5.3 `nuee/http/0`
 
 One bidirectional stream per request, framed as in 2.3, in two frames: first a hello,
-postcard `TcpMsg::Hello{version, proof}` (label `nuee/http-hello/0`) capped at 64 bytes
+postcard `TcpMsg::Hello{version, proof}` (label `nuee/v1/http-hello`) capped at 64 bytes
 (`MAX_CONSOLE_HELLO`), then the `HttpRequest` frame capped at `MAX_HTTP_MSG`; the client then
 finishes its side. The host checks the hello's version and proof under the 5 s hello deadline
 and only then reads the request frame (a wrong proof gets 403 without the body being read).
 The request's own `proof` field is not used. *`nuee-net::console`.*
 
-- `HttpRequest{proof: [u8;32] (label nuee/http-hello/0), method: BoundedString<16>, path:
+- `HttpRequest{proof: [u8;32] (label nuee/v1/http-hello), method: BoundedString<16>, path:
   BoundedString<2048>, headers: BoundedVec<Header,64>, body: BoundedBytes<8 MiB>}`
 - `HttpResponse{status: u16, headers: BoundedVec<Header,64>, body: BoundedBytes<8 MiB>}`
 - `Header{name: BoundedString<128>, value: BoundedString<4096>}`
@@ -272,7 +272,7 @@ A job is described by a `Manifest`, encoded with postcard and signed by the coor
 ```
 SignedManifest{bytes: BoundedBytes<64 KiB>, key: VerifyKey, sig: Signature}
 bytes = postcard(Manifest)
-sig   = pqbox_sign(coordinator_key, "nuee/manifest/0" || bytes)
+sig   = pqbox_sign(coordinator_key, "nuee/v1/manifest" || bytes)
 ```
 
 `Manifest{version: u16, job: u32, name: BoundedString<64>, kind: TaskKind, module: Option<Hash>,
@@ -329,15 +329,16 @@ refuse anything above them whatever the manifest says (`nuee-core::worker`).
 
 `key` of a `J` link is the `KeyId` of the coordinator's signing key. `key` of an `F`/`S` link is a
 32-byte seed: whoever has the link can decrypt; a `P` link only allows fetching ciphertext. The
-seed is expanded with `HKDF-SHA-256(ikm = seed, salt = "nuee/file-key/0", info = counter (u32
+seed is expanded with `HKDF-SHA-256(ikm = seed, salt = "nuee/v1/file-key", info = counter (u32
 BE))` into the 112 bytes of a `pqbox-max` KEM secret key (ML-KEM-1024 seed and P-384 scalar). The
 encrypted content is:
 
 ```
+version (1 byte, currently 1; any other value is refused)
 sealed box (pqbox-max) of a fresh 32-byte file key, to the seed's KEM public key   (1,743 bytes)
 chunk_0 || ... || chunk_n
 chunk_i = pqbox AEAD XChaCha20-Poly1305 (file key, fresh 24-byte nonce) of 64 KiB of plaintext,
-          associated data "nuee/file/0" || i (u64 BE) || last (1 byte)
+          associated data "nuee/v1/file" || i (u64 BE) || last (1 byte)
 ```
 
 Every chunk but the last holds exactly 64 KiB; the last one is flagged and holds 0 to 64 KiB, so
@@ -363,12 +364,13 @@ letters. Errors are distinct so the UI can say something useful:
 
 A `G` link names a group by the `KeyId` of its signing key. That key is derived from a 32-byte
 group secret kept by the machine that created the group, like a node's (salt
-`"nuee/group-sign-key/0"`). `HKDF-SHA-256(ikm = secret, info = context)` of the link's `secret`
-under the contexts `nuee group swarm secret 0` and `nuee group admin secret 0` gives, 16 bytes
+`"nuee/v1/group-sign-key"`); the file holding it is a version byte (1) followed by the 32-byte
+secret, and another version is refused. `HKDF-SHA-256(ikm = secret, info = context)` of the link's `secret`
+under the contexts `nuee/v1/group-swarm-secret` and `nuee/v1/group-admin-secret` gives, 16 bytes
 long, the secrets of the group's `nuee/job/0` swarm and `nuee/http/0` API.
 
 `SignedRoster { bytes: postcard(Roster), key: VerifyKey, sig }` (bytes at most 64 KiB) is signed by
-the group key over `nuee/roster/0 || bytes`, and opened only if `KeyId(key)` is the link's
+the group key over `nuee/v1/roster || bytes`, and opened only if `KeyId(key)` is the link's
 `group`. `Roster { version, group: KeyId, name, revision, members }`, each
 `Member { id, key: KeyId, name, worker, store, keeper_rank: Option<u16> }`, `key` naming the
 member's signing key. `nuee id` prints a machine's id as `<EndpointId>.<KeyId>`, which
@@ -376,7 +378,7 @@ member's signing key. `nuee id` prints a machine's id as `<EndpointId>.<KeyId>`,
 unique and at least one member is a keeper. A roster replaces another only with the same group and
 a higher revision.
 
-`nuee group public secret 0` gives the same way the secret of an `N` link. A coordinating keeper
+`nuee/v1/group-public-secret` gives the same way the secret of an `N` link. A coordinating keeper
 accepts console requests made with it on `nuee/name/0`; `GET /names/<name>` answers
 `{"link": "<S link served by this keeper>"}`, and anything else 403. Every keeper copies the name
 with the site.
@@ -397,7 +399,7 @@ slots, working, done}], jobs: [summary], running, files, sites: [{name, id}]}`: 
 the newest 20 job summaries (5.3) and `files` counts the drive. `POST /delegate`
 `{member, key: hex(VerifyKey), sig: hex(postcard(Signature))}` lets the calling key act for
 `member`, a machine on the roster whose `key` the roster names, which signed
-`nuee/delegate/0 || caller`. Delegations end when the roster changes. Every
+`nuee/v1/delegate || caller`. Delegations end when the roster changes. Every
 other route needs a caller on the roster or delegated by one. A member with `worker: false`, and
 any key it delegates, is not admitted to the swarm and only reaches `/jobs...`, `GET /status`,
 `GET /roster` and `GET /overview`.
@@ -416,7 +418,7 @@ becomes a tar of `out.log` and those paths).
 ## 8. Coordinator fingerprint
 
 ```
-fingerprint = EMOJI[b0] .. EMOJI[b5], b = BLAKE3("nuee/fingerprint/0" || coordinator_id)
+fingerprint = EMOJI[b0] .. EMOJI[b5], b = BLAKE3("nuee/v1/fingerprint" || coordinator_id)
 ```
 
 48 bits taken from the coordinator's `EndpointId` only (a group's: its `KeyId`), rendered with a fixed table of 256
@@ -572,9 +574,12 @@ Implemented in `nuee-core::coordinator` and `nuee-core::verify`.
   it; old and new versions can then be served side by side.
 - `PROTO_VERSION` in `Hello` and `Manifest.version` must match exactly; a mismatch is refused
   (close code 1, or `ManifestError::Version`).
-- Links carry their own version byte (`LINK_VERSION = 1`); an unknown version is reported as
-  `UnsupportedVersion` so users are told to update instead of seeing a corrupt link.
-- Domain strings (`nuee/manifest/0`, `nuee/result/0`, `nuee/pin/0`, `nuee/fingerprint/0`,
-  `nuee/challenge/0` and the proof labels) end with a version; changing what is signed means a new domain string.
+- Links carry their own version byte (`LINK_VERSION = 2`); an unknown version is reported as
+  `UnsupportedVersion` so users are told to update instead of seeing a corrupt link. Encrypted
+  files and the group key file also start with a version byte, and an unknown one is refused.
+- Every label given to pqbox (signature domains, proof labels, HKDF salts and contexts, chunk
+  associated data, the fingerprint prefix) has the form `nuee/v<N>/<purpose>`; changing what is
+  signed or derived means a new version in the label. ALPNs (`nuee/job/0`, ...) keep their own
+  numbering.
 - Within a version, enum variants and struct fields are never reordered or removed. postcard has
   no field tags, so adding a struct field is an incompatible change.

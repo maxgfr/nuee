@@ -150,7 +150,7 @@ filter.
 
 Mitigations:
 
-- Each result is signed by the worker over `nuee/result/0 || lease || output_hash` with a
+- Each result is signed by the worker over `nuee/v1/result || lease || output_hash` with a
   `pqbox-max` composite signature (ML-DSA-87 + ECDSA P-384), checked against the key the worker
   announced when it was admitted; the output hash is recomputed. A bad signature or hash bans the peer immediately.
   *`nuee-proto::id::{sign_result, verify_result}`, `nuee-core::coordinator::on_result`.*
@@ -234,7 +234,7 @@ Mitigations:
 - The coordinator's public key is inside the link; QUIC/TLS 1.3 authenticates both ends with
   their keys, so a worker only talks to that key. *iroh, `nuee-net::endpoint`.*
 - The link also names the coordinator's `pqbox-max` signing key by its fingerprint. Manifests
-  must be signed by that key (`nuee/manifest/0`, ML-DSA-87 + ECDSA P-384) and name the
+  must be signed by that key (`nuee/v1/manifest`, ML-DSA-87 + ECDSA P-384) and name the
   coordinator, so a manifest stays authentic even against an attacker able to forge the
   classical Ed25519 identity.
   *`nuee-proto::manifest::SignedManifest::open`, called in `nuee-core::worker`.*

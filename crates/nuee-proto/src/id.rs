@@ -17,24 +17,24 @@ pub use iroh_base::{EndpointId, PublicKey, SecretKey};
 pub const SUITE: Suite = Suite::Max;
 
 /// Domain of manifest signatures.
-pub const DOMAIN_MANIFEST: &[u8] = b"nuee/manifest/0";
+pub const DOMAIN_MANIFEST: &[u8] = b"nuee/v1/manifest";
 /// Domain of task result signatures.
-pub const DOMAIN_RESULT: &[u8] = b"nuee/result/0";
+pub const DOMAIN_RESULT: &[u8] = b"nuee/v1/result";
 /// Domain of replication order signatures.
-pub const DOMAIN_PIN: &[u8] = b"nuee/pin/0";
+pub const DOMAIN_PIN: &[u8] = b"nuee/v1/pin";
 /// Domain of group roster signatures.
-pub const DOMAIN_ROSTER: &[u8] = b"nuee/roster/0";
+pub const DOMAIN_ROSTER: &[u8] = b"nuee/v1/roster";
 /// Domain of a member's signature over a short-lived key acting for it.
-pub const DOMAIN_DELEGATE: &[u8] = b"nuee/delegate/0";
+pub const DOMAIN_DELEGATE: &[u8] = b"nuee/v1/delegate";
 
 /// Admission proof label on `nuee/job/0`.
-pub const PROOF_HELLO: &[u8] = b"nuee/hello/0";
+pub const PROOF_HELLO: &[u8] = b"nuee/v1/hello";
 /// Admission proof label on `nuee/pin/0`.
-pub const PROOF_PIN: &[u8] = b"nuee/pin-hello/0";
+pub const PROOF_PIN: &[u8] = b"nuee/v1/pin-hello";
 /// Admission proof label on `nuee/tcp/0`.
-pub const PROOF_TCP: &[u8] = b"nuee/tcp-hello/0";
+pub const PROOF_TCP: &[u8] = b"nuee/v1/tcp-hello";
 /// Admission proof label on `nuee/http/0`.
-pub const PROOF_HTTP: &[u8] = b"nuee/http-hello/0";
+pub const PROOF_HTTP: &[u8] = b"nuee/v1/http-hello";
 
 /// BLAKE3 digest of some content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -104,9 +104,9 @@ pub fn derive_key<T>(
 }
 
 /// Label of the signing key a node derives from its endpoint secret.
-pub const KEY_NODE: &[u8] = b"nuee/node-sign-key/0";
+pub const KEY_NODE: &[u8] = b"nuee/v1/node-sign-key";
 /// Label of the signing key a group derives from its group secret.
-pub const KEY_GROUP: &[u8] = b"nuee/group-sign-key/0";
+pub const KEY_GROUP: &[u8] = b"nuee/v1/group-sign-key";
 
 /// Largest encoded verification key read from the wire (a `pqbox-max` one is 2,695 bytes).
 const MAX_KEY_BYTES: usize = 4096;

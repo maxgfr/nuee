@@ -5,13 +5,14 @@
 //! `pqbox-max` KEM key (ML-KEM-1024 + ECDH P-384). The encrypted file is
 //!
 //! ```text
+//! version (1 byte, FILE_VERSION)
 //! sealed box (pqbox-max, to the seed's KEM key) of a fresh 32-byte file key
 //! chunk 0 || chunk 1 || ... || chunk n
 //! chunk i = pqbox AEAD (XChaCha20-Poly1305, file key) of 64 KiB of plaintext,
-//!           with associated data "nuee/file/0" || i (u64 BE) || last (1 byte)
+//!           with associated data "nuee/v1/file" || i (u64 BE) || last (1 byte)
 //! ```
 //!
-//! Every chunk but the last holds exactly 64 KiB; the last one, flagged in its associated
+//! An unknown version byte is refused. Every chunk but the last holds exactly 64 KiB; the last one, flagged in its associated
 //! data, holds 0 to 64 KiB. Reordered, dropped, truncated or appended chunks fail to decrypt.
 //! The file key is fresh for every file, so chunks cannot move between files either. Like
 //! age's STREAM construction, this only frames pqbox primitives: nothing is implemented here.
@@ -24,12 +25,14 @@ use pqbox::kem;
 
 use crate::StoreError;
 
+/// Version byte at the start of every encrypted file; any other value is refused.
+pub const FILE_VERSION: u8 = 1;
 /// Plaintext bytes per chunk.
 pub const CHUNK: usize = 64 * 1024;
 /// HKDF label turning a link seed into its KEM key.
-const KEY_FILE: &[u8] = b"nuee/file-key/0";
+const KEY_FILE: &[u8] = b"nuee/v1/file-key";
 /// Associated data prefix of every chunk.
-const CHUNK_AAD: &[u8] = b"nuee/file/0";
+const CHUNK_AAD: &[u8] = b"nuee/v1/file";
 /// Bytes a chunk adds to its plaintext: pqbox header, nonce and tag.
 const CHUNK_OVERHEAD: usize = pqbox::format::HEADER_LEN + aead::XCHACHA_NONCE_LEN + aead::TAG_LEN;
 /// Encoded size of a full chunk.
@@ -68,9 +71,9 @@ impl FileKey {
     }
 }
 
-/// Size of the sealed file key at the start of every encrypted file.
+/// Size of the header of every encrypted file: version byte and sealed file key.
 pub fn header_len() -> usize {
-    aead::KEY_LEN + pqbox::seal::overhead(SUITE)
+    1 + aead::KEY_LEN + pqbox::seal::overhead(SUITE)
 }
 
 /// Size of the encryption of `plain` bytes.
@@ -113,6 +116,7 @@ pub fn encrypt<R: Read, W: Write>(mut plaintext: R, mut out: W) -> Result<FileKe
     let file_key = aead::generate_key(&mut rng);
     let header = pqbox::seal(key.kem_key().public_key(), &file_key[..], &mut rng)
         .map_err(|e| pqbox_failure("seal the file key", e))?;
+    out.write_all(&[FILE_VERSION])?;
     out.write_all(&header)?;
     let mut cur = vec![0u8; CHUNK];
     let mut next = vec![0u8; CHUNK];
@@ -161,7 +165,15 @@ pub fn decrypt<R: Read, W: Write>(
             "not an encrypted nuee file, or truncated".into(),
         ));
     }
-    let file_key = pqbox::open(&key.kem_key(), &header).map_err(|_| {
+    let (version, sealed) = header
+        .split_first()
+        .ok_or_else(|| StoreError::Decrypt("not an encrypted nuee file, or truncated".into()))?;
+    if *version != FILE_VERSION {
+        return Err(StoreError::Decrypt(format!(
+            "encrypted file format version {version} is not supported; update nuee"
+        )));
+    }
+    let file_key = pqbox::open(&key.kem_key(), sealed).map_err(|_| {
         StoreError::Decrypt(
             "the link's key does not open this file (wrong key or altered header)".into(),
         )
@@ -542,8 +554,8 @@ mod tests {
         let plain = noise(2 * CHUNK + 100);
         let (cipher, key) = encrypt_bytes(&plain).expect("encrypt");
         let header = header_len();
-        // A flipped bit in the sealed header, in each chunk, and in the last tag.
-        for at in [10, header + 40, header + FRAME + 40, cipher.len() - 1] {
+        // A flipped bit in the version byte, the sealed header, each chunk and the last tag.
+        for at in [0, 10, header + 40, header + FRAME + 40, cipher.len() - 1] {
             let mut bad = cipher.clone();
             bad[at] ^= 1;
             assert!(refused(&bad, &key), "byte {at}");
@@ -565,6 +577,17 @@ mod tests {
         swapped.extend_from_slice(&cipher[header..header + FRAME]);
         swapped.extend_from_slice(&cipher[header + 2 * FRAME..]);
         assert!(refused(&swapped, &key));
+    }
+
+    #[test]
+    fn an_unknown_version_is_refused() {
+        let (mut cipher, key) = encrypt_bytes(b"versioned").expect("encrypt");
+        assert_eq!(cipher[0], FILE_VERSION);
+        for version in [0, 2, 255] {
+            cipher[0] = version;
+            let err = decrypt_bytes(&cipher, &key).expect_err("unknown version");
+            assert!(err.to_string().contains("not supported"), "{err}");
+        }
     }
 
     #[test]

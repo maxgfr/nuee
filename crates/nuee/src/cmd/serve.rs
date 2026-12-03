@@ -1805,7 +1805,7 @@ pub(crate) async fn run_anchor(
         }
     };
     let key = ctx.secret()?;
-    let files_key = derived_key(&key, b"nuee/anchor-files/0");
+    let files_key = derived_key(&key, b"nuee/v1/anchor-files");
 
     // The embedded relay, when asked for; the anchor's endpoints then use it.
     let relay_server = if args.relay_dev || args.relay_hostname.is_some() {

@@ -145,17 +145,17 @@ pub enum LinkError {
 impl GroupLink {
     /// Secret of the group's swarm on `nuee/job/0`.
     pub fn swarm_secret(&self) -> [u8; 16] {
-        self.derive("nuee group swarm secret 0")
+        self.derive("nuee/v1/group-swarm-secret")
     }
 
     /// Secret of the group's API on `nuee/http/0`.
     pub fn admin_secret(&self) -> [u8; 16] {
-        self.derive("nuee group admin secret 0")
+        self.derive("nuee/v1/group-admin-secret")
     }
 
     /// Secret of the read-only channel on `nuee/name/0`.
     pub fn public_secret(&self) -> [u8; 16] {
-        self.derive("nuee group public secret 0")
+        self.derive("nuee/v1/group-public-secret")
     }
 
     fn derive(&self, context: &str) -> [u8; 16] {

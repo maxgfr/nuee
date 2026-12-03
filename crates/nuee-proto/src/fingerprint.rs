@@ -21,10 +21,10 @@ pub const EMOJI: [&str; 256] = [
     "🎮", "🏒", "🥍", "🏓", "🏸", "🥊", "🥋", "🥅", "⛳", "🎣", "🤿", "🎽", "🎿", "🛷", "🥌", "🎯",
 ];
 
-/// Six emoji derived from the first 6 bytes of `blake3("nuee/fingerprint/0" || id)`, where `id`
+/// Six emoji derived from the first 6 bytes of `blake3("nuee/v1/fingerprint" || id)`, where `id`
 /// is an endpoint identity or a group's [`KeyId`](crate::KeyId).
 pub fn fingerprint(id: &[u8; 32]) -> [&'static str; 6] {
-    let b = pqbox::hash::blake3(&[&b"nuee/fingerprint/0"[..], id].concat());
+    let b = pqbox::hash::blake3(&[&b"nuee/v1/fingerprint"[..], id].concat());
     [
         EMOJI[usize::from(b[0])],
         EMOJI[usize::from(b[1])],

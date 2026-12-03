@@ -411,6 +411,6 @@ fn proof_matches_known_answer() {
     let hex: String = p.iter().map(|v| format!("{v:02x}")).collect();
     assert_eq!(
         hex,
-        "98321c19b5440b9702418e25eb7494a6a48678824a7d5c09eec681e83f28c0f7"
+        "e9bebb2bfe7565b8d8f25581d20f8b65b4052eeb06977aafd7d0a60b990cf5fc"
     );
 }

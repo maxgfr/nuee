@@ -379,6 +379,9 @@ fn load_roster(ctx: &Ctx, group: &KeyId) -> anyhow::Result<Option<(SignedRoster,
     Ok(Some((signed, roster)))
 }
 
+/// Version byte of the group key file (`version || 32-byte seed`); any other value is refused.
+const GROUP_KEY_VERSION: u8 = 1;
+
 fn owner_key(ctx: &Ctx, group: &KeyId) -> anyhow::Result<SigningKey> {
     let path = key_path(ctx, group)?;
     let refused = || {
@@ -388,8 +391,18 @@ fn owner_key(ctx: &Ctx, group: &KeyId) -> anyhow::Result<SigningKey> {
         )
     };
     let bytes = std::fs::read(&path).map_err(|_| refused())?;
-    let bytes: [u8; 32] = bytes.try_into().map_err(|_| refused())?;
-    let key = SigningKey::derive(&bytes, KEY_GROUP);
+    let (version, seed) = bytes.split_first().ok_or_else(refused)?;
+    if *version != GROUP_KEY_VERSION {
+        return Err(fail(
+            exit::ERROR,
+            format!(
+                "{}: group key format version {version} is not supported; update nuee",
+                path.display()
+            ),
+        ));
+    }
+    let seed: [u8; 32] = seed.try_into().map_err(|_| refused())?;
+    let key = SigningKey::derive(&seed, KEY_GROUP);
     if key.id() != *group {
         return Err(refused());
     }
@@ -818,7 +831,10 @@ async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         .map_err(|_| anyhow::anyhow!("one member fits"))?,
     };
     let signed = roster.sign(&key)?;
-    write_in_private_dir(&key_path(ctx, &group)?, &seed)?;
+    write_in_private_dir(
+        &key_path(ctx, &group)?,
+        &[&[GROUP_KEY_VERSION][..], &seed].concat(),
+    )?;
     save_roster(ctx, &group, &signed)?;
     let link = Link::Group(GroupLink {
         group,

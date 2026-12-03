@@ -22,4 +22,4 @@ fn fingerprint_is_stable() {
 }
 
 // Frozen test vector: changing the table or the derivation breaks every shown fingerprint.
-const FIXED: &str = "🍪 🐟 🍇 🐼 🦝 🏓";
+const FIXED: &str = "🗻 🦥 🧨 🥒 🥝 🏀";

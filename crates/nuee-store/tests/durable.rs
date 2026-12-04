@@ -863,6 +863,91 @@ fn a_failed_copy_is_released_only_once_replaced() {
 }
 
 #[test]
+fn a_returning_holder_is_kept_and_its_pending_replacement_released() {
+    let mut m = manager(2);
+    m.request(H, 1000, Vec::new(), [1; 16], 1).expect("request");
+    let orders = m.plan(0);
+    done_all(&mut m, 0, &orders, H);
+    let back = replicate_targets(&orders)[0];
+
+    // The holder restarts: it leaves the swarm for longer than the absence delay, and a
+    // replacement is ordered on the other member.
+    m.member_left(&back);
+    let mut now = 0;
+    let mut replacement = None;
+    while now < 3_000 {
+        now += 100;
+        for o in m.plan(now) {
+            match o {
+                Order::Replicate { member, .. } => replacement = Some(member),
+                Order::Challenge { member, hash, .. } => m.apply(
+                    now,
+                    Report::Challenge {
+                        member,
+                        hash,
+                        outcome: Challenged::Unreachable,
+                    },
+                ),
+                Order::Probe { member } => m.apply(
+                    now,
+                    Report::Probe {
+                        member,
+                        complete: None,
+                    },
+                ),
+                _ => {}
+            }
+        }
+    }
+    let replacement = replacement.expect("replacement ordered");
+    assert_ne!(replacement, back);
+
+    // It comes back with its copy while the replacement is still being fetched: the only
+    // confirmed copy is not released.
+    m.member_joined(back, MB, None);
+    m.apply(
+        now,
+        Report::Probe {
+            member: back,
+            complete: Some(vec![H]),
+        },
+    );
+    let state = |m: &DurabilityManager, who: EndpointId| {
+        m.blob(&H)
+            .and_then(|b| b.holders.iter().find(|h| h.member == who))
+            .map(|h| h.state)
+    };
+    assert_eq!(state(&m, back), Some(HolderState::Holding));
+    assert_eq!(state(&m, replacement), Some(HolderState::Pending));
+    for _ in 0..5 {
+        now += 100;
+        let orders = m.plan(now);
+        assert!(releases_of(&orders).is_empty(), "{orders:?}");
+    }
+
+    // Once the replacement is confirmed, it is the surplus copy released.
+    m.apply(
+        now,
+        Report::Replicate {
+            member: replacement,
+            hash: H,
+            outcome: Replicated::Done,
+        },
+    );
+    now += 100;
+    assert_eq!(releases_of(&m.plan(now)), vec![replacement]);
+    m.apply(
+        now,
+        Report::Release {
+            member: replacement,
+            hash: H,
+            ok: true,
+        },
+    );
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(vec![back]));
+}
+
+#[test]
 fn plan_restarts_from_saved_state() {
     let mut m = manager(3);
     m.request(H, 1000, Vec::new(), [1; 16], 2).expect("request");

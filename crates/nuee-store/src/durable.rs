@@ -1077,9 +1077,14 @@ impl DurabilityManager {
                 }
             }
 
-            // Extra copies: the newest confirmed ones go first.
+            // Extra copies: only confirmed copies above the target count, and only once no copy
+            // is still being placed; the newest confirmed ones go first. A copy still pending is
+            // not a copy yet: when a holder comes back while its replacement is being fetched,
+            // the replacement is the one released, once it is confirmed (or it fails).
             let mut releases = Vec::new();
-            if live > target {
+            let confirmed = b.holding().len();
+            let placing = b.holders.iter().any(|h| h.state == HolderState::Pending);
+            if confirmed > target && !placing {
                 let mut holding: Vec<&Holder> = b
                     .holders
                     .iter()
@@ -1088,7 +1093,7 @@ impl DurabilityManager {
                 holding.sort_by(|x, y| y.since_ms.cmp(&x.since_ms).then(y.member.cmp(&x.member)));
                 releases = holding
                     .into_iter()
-                    .take(live - target)
+                    .take(confirmed - target)
                     .map(|h| h.member)
                     .collect();
             }

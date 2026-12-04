@@ -21,7 +21,7 @@ use nuee_proto::{
 };
 
 use crate::StoreError;
-use crate::crypt::{AgeKey, decrypt_bytes, encrypt_bytes, pack_bytes, unpack_bytes};
+use crate::crypt::{FileKey, decrypt_bytes, encrypt_bytes, pack_bytes, unpack_bytes};
 use crate::gate::{CONNECT_TIMEOUT, StoreHub};
 
 /// Time allowed for the provider to answer our `Hello`.
@@ -287,7 +287,7 @@ async fn start_share(
     hub: &StoreHub,
     hash: Hash,
     size: u64,
-    key: AgeKey,
+    key: FileKey,
     skipped: Vec<std::path::PathBuf>,
 ) -> Result<ShareHandle, StoreError> {
     let access = nuee_proto::new_secret16()?;
@@ -428,6 +428,7 @@ async fn open_session(
         version: PROTO_VERSION,
         proof,
         caps: downloader_caps(net),
+        key: nuee_proto::Signer::verify_key(net.node_key()),
     };
     send_msg(&mut send, &hello)
         .await
@@ -642,7 +643,7 @@ pub async fn get_bytes<P: FnMut(u64, u64)>(
             "stored bytes do not match {hash}"
         )));
     }
-    let tar = decrypt_bytes(&cipher, &AgeKey(link.key))?;
+    let tar = decrypt_bytes(&cipher, &FileKey(link.key))?;
     unpack_bytes(&tar)
 }
 
@@ -747,7 +748,7 @@ pub async fn get<P: FnMut(u64, u64)>(
     hub.export(hash, &cipher_path).await?;
 
     let mut cipher = std::fs::File::open(&cipher_path)?;
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = pqbox::hash::Hasher::new(pqbox::hash::Algorithm::Blake3);
     let mut buf = vec![0u8; 64 * 1024];
     let mut len = 0u64;
     loop {
@@ -758,7 +759,7 @@ pub async fn get<P: FnMut(u64, u64)>(
         hasher.update(buf.get(..n).unwrap_or_default());
         len += n as u64;
     }
-    if len != size || Hash(*hasher.finalize().as_bytes()) != hash {
+    if len != size || Hash(hasher.finalize()) != hash {
         return Err(StoreError::Integrity(format!(
             "exported bytes do not match {}",
             hash
@@ -769,7 +770,7 @@ pub async fn get<P: FnMut(u64, u64)>(
     let mut plain = tempfile::tempfile_in(&base)?;
     let bytes = {
         let mut out = std::io::BufWriter::new(&mut plain);
-        let n = crate::crypt::decrypt(cipher, &AgeKey(link.key), &mut out)?;
+        let n = crate::crypt::decrypt(cipher, &FileKey(link.key), &mut out)?;
         std::io::Write::flush(&mut out)?;
         n
     };

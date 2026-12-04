@@ -23,7 +23,7 @@ native = [
     "dep:rustls",
     "dep:tokio",
     "dep:safetensors",
-    "dep:sha2",
+    "dep:pqbox",
     "dep:objc2",
 ]
 
@@ -43,7 +43,7 @@ rustls = { workspace = true, optional = true, features = ["ring", "std"] }
 tokio = { workspace = true, optional = true, features = ["rt", "macros", "time", "sync"] }
 safetensors = { workspace = true, optional = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true, optional = true }
+pqbox = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -183,6 +183,7 @@ async fn swarm(base: u8, quotas: &[(u64, u64)], durable: DurableConfig) -> Swarm
     let coord = bind(base).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [base; 16],
     };
@@ -1032,6 +1033,7 @@ async fn a_replicate_provider_on_a_private_relay_is_not_dialled() {
     let coord = bind(240).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [240; 16],
     };
@@ -1117,6 +1119,7 @@ async fn a_released_copy_keeps_the_nodes_own_pins_and_shares() {
     let coord = bind(250).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [250; 16],
     };
@@ -1223,6 +1226,7 @@ async fn a_share_made_during_a_swarm_fetch_keeps_its_tag() {
     let coord = bind(240).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [240; 16],
     };

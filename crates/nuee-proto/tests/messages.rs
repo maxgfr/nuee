@@ -2,8 +2,8 @@ use nuee_proto::*;
 use proptest::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
 
-fn key(seed: u8) -> SecretKey {
-    SecretKey::from_bytes(&[seed; 32])
+fn key(seed: u8) -> NodeKey {
+    NodeKey::from_bytes(&[seed; 32])
 }
 
 fn roundtrip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(v: &T) {
@@ -70,6 +70,7 @@ fn every_message_roundtrips() {
             version: PROTO_VERSION,
             proof: [9; 32],
             caps: caps(),
+            key: k.verify_key(),
         },
         Msg::Pending,
         Msg::Welcome {
@@ -254,7 +255,14 @@ fn huge_length_prefixes_fail_fast() {
         c.kinds,
     ))
     .unwrap();
-    let tail = encode(&(&c.exec_allow, c.store_quota_mb, &c.relay, c.rtc)).unwrap();
+    let tail = encode(&(
+        &c.exec_allow,
+        c.store_quota_mb,
+        &c.relay,
+        c.rtc,
+        key(1).verify_key(),
+    ))
+    .unwrap();
     // Sanity check: the same prefix with a real (empty) count decodes.
     let mut good = head.clone();
     good.push(0);
@@ -305,9 +313,10 @@ fn result_signatures_verify() {
     let k = key(3);
     let h = Hash::of(b"x");
     let sig = sign_result(&k, 9, &h);
-    assert!(verify_result(&k.public(), 9, &h, &sig));
-    assert!(!verify_result(&k.public(), 10, &h, &sig));
-    assert!(!verify_result(&key(4).public(), 9, &h, &sig));
+    assert!(verify_result(&k.verify_key(), 9, &h, &sig));
+    assert!(!verify_result(&k.verify_key(), 10, &h, &sig));
+    assert!(!verify_result(&key(4).verify_key(), 9, &h, &sig));
+    assert!(!verify_result(&k.verify_key(), 9, &Hash::of(b"y"), &sig));
 }
 
 #[test]
@@ -382,7 +391,7 @@ proptest! {
 
     #[test]
     fn hello_roundtrips(slots in any::<u16>(), mem in any::<u32>(), kinds in any::<u32>(), proof in any::<[u8; 32]>()) {
-        roundtrip(&Msg::Hello { version: 0, proof, caps: Caps { cpu_slots: slots, mem_mb: mem, kinds, ..caps() } });
+        roundtrip(&Msg::Hello { version: 0, proof, caps: Caps { cpu_slots: slots, mem_mb: mem, kinds, ..caps() }, key: key(1).verify_key() });
     }
 
     #[test]
@@ -402,6 +411,6 @@ fn proof_matches_known_answer() {
     let hex: String = p.iter().map(|v| format!("{v:02x}")).collect();
     assert_eq!(
         hex,
-        "98321c19b5440b9702418e25eb7494a6a48678824a7d5c09eec681e83f28c0f7"
+        "e9bebb2bfe7565b8d8f25581d20f8b65b4052eeb06977aafd7d0a60b990cf5fc"
     );
 }

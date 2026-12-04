@@ -9,8 +9,8 @@ use nuee_proto::limits::{
 };
 use nuee_proto::{
     BoundedString, BoundedVec, ByeReason, Caps, Comparator, EndpointId, FailKind, Hash, Lease,
-    Manifest, Msg, Payload, RtcSignal, SignedManifest, Signer, SwarmInfo, SwarmMode, VerifyMode,
-    verify_result,
+    Manifest, Msg, Payload, RtcSignal, SignedManifest, Signer, SwarmInfo, SwarmMode, VerifyKey,
+    VerifyMode, verify_result,
 };
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -132,6 +132,8 @@ impl Job {
 
 struct Peer {
     caps: Caps,
+    /// Verification key announced in `Hello`; every result must be signed by it.
+    key: VerifyKey,
     credit: u16,
     inflight: BTreeSet<u64>,
     durations: Durations,
@@ -183,7 +185,7 @@ pub struct Coordinator {
     next_job: u32,
     next_lease: u64,
     peers: BTreeMap<EndpointId, Peer>,
-    pending: BTreeMap<EndpointId, Caps>,
+    pending: BTreeMap<EndpointId, (Caps, VerifyKey)>,
     banned: BTreeMap<EndpointId, BannedPeer>,
     leases: BTreeMap<u64, LeaseRec>,
     fetching: BTreeMap<u64, Fetching>,
@@ -487,8 +489,14 @@ impl Coordinator {
         self.after_change(job, task, before);
     }
 
-    /// A peer passed the admission proof.
-    pub fn admitted(&mut self, now: u64, peer: EndpointId, caps: Caps) -> Vec<Action> {
+    /// A peer passed the admission proof; `key` is the verification key of its `Hello`.
+    pub fn admitted(
+        &mut self,
+        now: u64,
+        peer: EndpointId,
+        caps: Caps,
+        key: VerifyKey,
+    ) -> Vec<Action> {
         self.begin(now);
         if self.banned.contains_key(&peer) {
             self.bye(peer, ByeReason::Banned);
@@ -502,11 +510,11 @@ impl Coordinator {
             return self.finish();
         }
         if self.cfg.approve {
-            self.pending.insert(peer, caps.clone());
+            self.pending.insert(peer, (caps.clone(), key));
             self.send(peer, Msg::Pending);
             self.event(Event::PeerPending { peer, caps });
         } else {
-            self.join(peer, caps);
+            self.join(peer, caps, key);
         }
         self.finish()
     }
@@ -514,9 +522,9 @@ impl Coordinator {
     /// Manual decision on a pending peer.
     pub fn approve(&mut self, now: u64, peer: EndpointId, accept: bool) -> Vec<Action> {
         self.begin(now);
-        if let Some(caps) = self.pending.remove(&peer) {
+        if let Some((caps, key)) = self.pending.remove(&peer) {
             if accept {
-                self.join(peer, caps);
+                self.join(peer, caps, key);
             } else {
                 self.bye(peer, ByeReason::Rejected);
             }
@@ -769,12 +777,13 @@ impl Coordinator {
         self.out.push(Action::Close { peer, reason });
     }
 
-    fn join(&mut self, peer: EndpointId, caps: Caps) {
+    fn join(&mut self, peer: EndpointId, caps: Caps, key: VerifyKey) {
         self.peers_changed = self.now;
         self.peers.insert(
             peer,
             Peer {
                 caps: caps.clone(),
+                key,
                 credit: 0,
                 inflight: BTreeSet::new(),
                 durations: Durations::default(),
@@ -851,7 +860,7 @@ impl Coordinator {
             .peers
             .get(&peer)
             .map(|p| &p.caps)
-            .or_else(|| self.pending.get(&peer));
+            .or_else(|| self.pending.get(&peer).map(|(caps, _)| caps));
         let record = BannedPeer {
             browser: known.is_some_and(|c| c.browser),
             slots: known.map_or(0, |c| c.cpu_slots),
@@ -1278,10 +1287,11 @@ impl Coordinator {
             return;
         };
         let elapsed = self.now.saturating_sub(rec.issued);
-        if let Some(p) = self.peers.get_mut(&from) {
+        let signed = self.peers.get_mut(&from).is_some_and(|p| {
             p.durations.push(elapsed);
-        }
-        if !verify_result(&from, lease, &output_hash, sig) {
+            verify_result(&p.key, lease, &output_hash, sig)
+        });
+        if !signed {
             self.ban(from);
             return;
         }
@@ -1601,10 +1611,10 @@ fn rate(done: u32, started: u64, now: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuee_proto::{SecretKey, TaskKind, VerifyPolicy};
+    use nuee_proto::{NodeKey, TaskKind, VerifyPolicy};
 
-    fn key(n: u8) -> SecretKey {
-        SecretKey::from_bytes(&[n; 32])
+    fn key(n: u8) -> NodeKey {
+        NodeKey::from_bytes(&[n; 32])
     }
 
     fn caps(kind: TaskKind) -> Caps {
@@ -1674,8 +1684,8 @@ mod tests {
         c.submit(0, spec(TaskKind::Wgsl, 3)).ok();
         let a = key(1).public();
         let b = key(2).public();
-        c.admitted(0, a, caps(TaskKind::Wasm));
-        c.admitted(0, b, caps(TaskKind::Wgsl));
+        c.admitted(0, a, caps(TaskKind::Wasm), key(1).verify_key());
+        c.admitted(0, b, caps(TaskKind::Wgsl), key(2).verify_key());
         let out = c.handle(0, a, Msg::Want { slots: 2 });
         assert!(
             leases(&out).is_empty(),
@@ -1687,7 +1697,7 @@ mod tests {
 
         let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));
         c.submit(0, spec(TaskKind::Wasm, 5)).ok();
-        c.admitted(0, a, caps(TaskKind::Wasm));
+        c.admitted(0, a, caps(TaskKind::Wasm), key(1).verify_key());
         let out = c.handle(0, a, Msg::Want { slots: 2 });
         let got = leases(&out);
         assert_eq!(got.len(), 2);
@@ -1709,7 +1719,7 @@ mod tests {
         c.submit(0, spec(TaskKind::Wasm, 2)).ok();
         c.drain();
         let a = key(1).public();
-        c.admitted(100, a, caps(TaskKind::Wasm));
+        c.admitted(100, a, caps(TaskKind::Wasm), key(1).verify_key());
         let out = c.handle(100, a, Msg::Want { slots: 1 });
         let (_, lease) = leases(&out).into_iter().next().expect("a lease");
         let output = vec![7u8, 7];
@@ -1779,7 +1789,7 @@ mod tests {
                 "a verify-only coordinator does not take the only task"
             );
             let a = key(1).public();
-            c.admitted(0, a, caps(TaskKind::Wasm));
+            c.admitted(0, a, caps(TaskKind::Wasm), key(1).verify_key());
             let out = c.handle(0, a, Msg::Want { slots: 4 });
             let (_, lease) = leases(&out).into_iter().next().expect("a lease");
             let output = vec![9u8];

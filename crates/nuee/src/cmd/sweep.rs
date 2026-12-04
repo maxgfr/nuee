@@ -281,6 +281,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         .spawn();
     let link = Link::Job(JobLink {
         coordinator: net.id(),
+        key: net.key_id(),
         relay: BoundedString::try_from(Ctx::relay_string(&net).as_str())
             .map_err(|_| anyhow::anyhow!("relay URL too long for a link"))?,
         secret,
@@ -288,7 +289,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     ctx.ui.show_link(
         "job",
         &link.to_url(&ctx.global.web_base),
-        Some(&net.id()),
+        Some(net.id().as_bytes()),
         args.qr_svg.as_deref(),
     )?;
     ctx.ui.note(&format!(

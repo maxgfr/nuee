@@ -32,14 +32,14 @@ use nuee_net::{
     EndpointAddr, FrameError, HostEvent, Net, NetConfig, RelayChoice, RelayUrl, WorkerHostEvent,
     recv_console_body, recv_console_hello, recv_msg, send_msg, write_frame,
 };
-use nuee_proto::limits::MAX_ROSTER;
+use nuee_proto::limits::MAX_SIGNED_ROSTER;
 use nuee_proto::limits::{MAX_ASSET, MAX_INLINE_INPUT, MAX_MODULE};
 use nuee_proto::{
     ALPN_HTTP, ALPN_JOB, BoundedBytes, BoundedString, BoundedVec, ByeReason, Caps, EndpointId,
     FileLink, Hash, Header, HttpRequest, HttpResponse, JobLink, Link, LocalLimits, MAX_HTTP_MSG,
     Manifest, Msg, Payload, SecretKey, ServiceLink, TaskKind,
 };
-use nuee_proto::{DOMAIN_DELEGATE, Roster, SignedRoster, verify_domain};
+use nuee_proto::{DOMAIN_DELEGATE, KeyId, Roster, SignedRoster, VerifyKey, verify_domain};
 use nuee_store::{FilesAcceptor, HubConfig, Offer, Registry, StoreHub};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -239,8 +239,12 @@ fn load_or_create_secret(path: &Path) -> anyhow::Result<[u8; 16]> {
     Ok(secret)
 }
 
+/// An endpoint id, or the machine id `nuee id` prints (`<endpoint id>.<key id>`), whose
+/// endpoint part is all the allowlist checks.
 fn parse_id(text: &str, what: &str) -> anyhow::Result<EndpointId> {
-    text.trim().parse().map_err(|_| {
+    let text = text.trim();
+    let id = text.split_once('.').map_or(text, |(id, _)| id);
+    id.parse().map_err(|_| {
         fail(
             exit::USAGE,
             format!("{what}: {text:?} is not an endpoint id"),
@@ -272,10 +276,13 @@ fn allowlist(args: &Args) -> anyhow::Result<Option<HashSet<EndpointId>>> {
 
 /// A second identity derived from the anchor's key, for the endpoint serving result bundles
 /// and storage (this node's `nuee/job/0` runs the compute swarm).
+/// HKDF-SHA-256 (pqbox) of the anchor's secret under `label`.
 fn derived_key(key: &SecretKey, label: &[u8]) -> SecretKey {
-    let mut buf = label.to_vec();
-    buf.extend_from_slice(&key.to_bytes());
-    SecretKey::from_bytes(Hash::of(&buf).as_bytes())
+    nuee_proto::derive_key(&key.to_bytes(), label, 32, |raw| {
+        <[u8; 32]>::try_from(raw)
+            .map(|bytes| SecretKey::from_bytes(&bytes))
+            .map_err(|_| pqbox::Error::InvalidLength("derived key"))
+    })
 }
 
 pub(crate) async fn bind_online(
@@ -485,8 +492,8 @@ fn allowed(allow: &Allow, peer: &EndpointId) -> bool {
 
 /// What a permanent group changes in an anchor.
 pub(crate) struct GroupContext {
-    /// Key of the group.
-    pub id: EndpointId,
+    /// Fingerprint of the group's signing key.
+    pub id: KeyId,
     /// Secret of the swarm.
     pub swarm_secret: [u8; 16],
     /// Secret of the API.
@@ -524,7 +531,7 @@ const GIVE_WAY_POLL: Duration = Duration::from_secs(20);
 const HANDOFF_GRACE: Duration = Duration::from_secs(15);
 
 struct GroupState {
-    id: EndpointId,
+    id: KeyId,
     roster: Mutex<SignedRoster>,
     path: PathBuf,
     allow: Allow,
@@ -872,7 +879,7 @@ impl Anchor {
         json!({
             "job": id,
             "link": self.job_link(),
-            "fingerprint": nuee_proto::fingerprint(&self.net.id()).to_vec(),
+            "fingerprint": nuee_proto::fingerprint(self.net.id().as_bytes()).to_vec(),
             "existing": existing,
         })
     }
@@ -1255,7 +1262,7 @@ impl Anchor {
         link: &FileLink,
     ) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
         let cipher = hub.read(link.hash).await?;
-        let tar = nuee_store::decrypt_bytes(&cipher, &nuee_store::AgeKey(link.key))?;
+        let tar = nuee_store::decrypt_bytes(&cipher, &nuee_store::FileKey(link.key))?;
         Ok(nuee_store::unpack_bytes(&tar)?)
     }
 
@@ -1332,22 +1339,22 @@ impl Anchor {
         };
         let parsed = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
             let member: EndpointId = v["member"].as_str()?.parse().ok()?;
+            let key = VerifyKey::from_bytes(&unhex(v["key"].as_str()?)?).ok()?;
             let sig: nuee_proto::Signature =
                 nuee_proto::decode(&unhex(v["sig"].as_str()?)?).ok()?;
-            Some((member, sig))
+            Some((member, key, sig))
         });
-        let Some((member, sig)) = parsed else {
+        let Some((member, key, sig)) = parsed else {
             return err(400, "malformed delegation");
         };
-        let worker = g
-            .roster
-            .lock()
-            .await
-            .open(&g.id)
-            .ok()
-            .and_then(|r| r.member(&member).map(|m| m.worker));
+        // The roster names each member's signing key: the delegation must be signed by it.
+        let worker = g.roster.lock().await.open(&g.id).ok().and_then(|r| {
+            r.member(&member)
+                .filter(|m| m.key == key.id())
+                .map(|m| m.worker)
+        });
         let Some(worker) =
-            worker.filter(|_| verify_domain(&member, DOMAIN_DELEGATE, peer.as_bytes(), &sig))
+            worker.filter(|_| verify_domain(&key, DOMAIN_DELEGATE, peer.as_bytes(), &sig))
         else {
             return err(403, "this machine is not on the group's roster");
         };
@@ -1369,7 +1376,7 @@ impl Anchor {
         let signed: Option<SignedRoster> = serde_json::from_slice::<Value>(body)
             .ok()
             .and_then(|v| unhex(v["roster"].as_str()?))
-            .and_then(|b| nuee_proto::decode_with_limit(&b, MAX_ROSTER + 128).ok());
+            .and_then(|b| nuee_proto::decode_with_limit(&b, MAX_SIGNED_ROSTER).ok());
         let Some(signed) = signed else {
             return err(400, "malformed roster");
         };
@@ -1798,7 +1805,7 @@ pub(crate) async fn run_anchor(
         }
     };
     let key = ctx.secret()?;
-    let files_key = derived_key(&key, b"nuee/anchor-files/0");
+    let files_key = derived_key(&key, b"nuee/v1/anchor-files");
 
     // The embedded relay, when asked for; the anchor's endpoints then use it.
     let relay_server = if args.relay_dev || args.relay_hostname.is_some() {
@@ -1852,6 +1859,7 @@ pub(crate) async fn run_anchor(
     let relay_str = Ctx::relay_string(&net);
     let job_link = JobLink {
         coordinator: net.id(),
+        key: net.key_id(),
         relay: BoundedString::try_from(relay_str.as_str())
             .map_err(|_| anyhow::anyhow!("relay URL too long for a link"))?,
         secret: swarm_secret,
@@ -2089,7 +2097,7 @@ pub(crate) async fn run_anchor(
             "swarm": swarm_url,
             "relay": relay_str,
             "gateway": gateway_addr.map(|a| format!("http://{a}")),
-            "fingerprint": nuee_proto::fingerprint(&net.id()).to_vec(),
+            "fingerprint": nuee_proto::fingerprint(net.id().as_bytes()).to_vec(),
             "allowlist": allow.as_ref().map(|a| {
                 a.read().unwrap_or_else(std::sync::PoisonError::into_inner).len()
             }),
@@ -2103,7 +2111,7 @@ pub(crate) async fn run_anchor(
         ctx.ui.say(&format!("swarm link: {swarm_url}"));
         ctx.ui.say(&format!(
             "fingerprint {}",
-            nuee_proto::fingerprint_string(&net.id())
+            nuee_proto::fingerprint_string(net.id().as_bytes())
         ));
         if let Some(a) = gateway_addr {
             ctx.ui.say(&format!("gateway: http://{a}"));
@@ -2639,7 +2647,8 @@ async fn after_submit(
         "anchored",
         json!({ "job": id, "anchor": link.host.to_string(), "existing": value["existing"] }),
     );
-    ctx.ui.show_link("job", &url, Some(&link.host), None)?;
+    ctx.ui
+        .show_link("job", &url, Some(link.host.as_bytes()), None)?;
     ctx.ui.note(&format!(
         "job {id} runs on the anchor {}; it keeps running without this process",
         link.host
@@ -2820,6 +2829,7 @@ mod tests {
     fn member(seed: u8, name: &str, worker: bool, keeper_rank: Option<u16>) -> nuee_proto::Member {
         nuee_proto::Member {
             id: id(seed),
+            key: nuee_proto::NodeKey::from_bytes(&[seed; 32]).key_id(),
             name: BoundedString::try_from(name).expect("name"),
             worker,
             store: false,
@@ -2857,7 +2867,7 @@ mod tests {
         }
         let roster = Roster {
             version: nuee_proto::PROTO_VERSION,
-            group: id(9),
+            group: nuee_proto::SigningKey::derive(&[9; 32], nuee_proto::KEY_GROUP).id(),
             name: BoundedString::try_from("team").expect("name"),
             revision: 3,
             members,

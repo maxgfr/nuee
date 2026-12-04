@@ -4,14 +4,14 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::bounded::{BoundedString, BoundedVec};
-use crate::id::{EndpointId, Hash};
+use crate::id::{EndpointId, Hash, KeyId};
 use crate::limits::MAX_LINK_PROVIDERS;
 use crate::msg::{Provider, decode_with_limit, encode_with_limit};
 
 /// Base URL used when none is configured.
 pub const DEFAULT_BASE: &str = "https://maxgfr.github.io/nuee/";
 /// Current link format version.
-pub const LINK_VERSION: u8 = 1;
+pub const LINK_VERSION: u8 = 2;
 const CHECKSUM_LEN: usize = 4;
 /// Largest decoded link body.
 pub const MAX_LINK_BODY: usize = 4096;
@@ -21,6 +21,8 @@ pub const MAX_LINK_BODY: usize = 4096;
 pub struct JobLink {
     /// Coordinator identity.
     pub coordinator: EndpointId,
+    /// Fingerprint of the coordinator's signing key: manifests must be signed by it.
+    pub key: KeyId,
     /// Coordinator relay URL.
     pub relay: BoundedString<256>,
     /// Admission secret.
@@ -38,7 +40,8 @@ pub struct FileLink {
     pub size: u64,
     /// Access token presented to providers.
     pub access: [u8; 16],
-    /// age X25519 identity that decrypts the content.
+    /// Secret seed of the `pqbox-max` KEM key the content is sealed to (see
+    /// `nuee-store::crypt`).
     pub key: [u8; 32],
 }
 
@@ -70,8 +73,9 @@ pub struct ServiceLink {
 /// are only where to start looking for the group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupLink {
-    /// Key of the group, which the fingerprint is derived from.
-    pub group: EndpointId,
+    /// Fingerprint of the group's signing key, which signs its rosters; the emoji fingerprint
+    /// is derived from it.
+    pub group: KeyId,
     /// Admission secret.
     pub secret: [u8; 16],
     /// Machines to try first.
@@ -94,8 +98,8 @@ pub fn valid_site_name(name: &str) -> bool {
 /// only lets its holder read that site: it carries no secret of the group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NameLink {
-    /// Key of the group, which the fingerprint is derived from.
-    pub group: EndpointId,
+    /// Fingerprint of the group's signing key, which the emoji fingerprint is derived from.
+    pub group: KeyId,
     /// Secret of the keepers' read-only channel.
     pub public: [u8; 16],
     /// Name of the site.
@@ -141,22 +145,24 @@ pub enum LinkError {
 impl GroupLink {
     /// Secret of the group's swarm on `nuee/job/0`.
     pub fn swarm_secret(&self) -> [u8; 16] {
-        self.derive("nuee group swarm secret 0")
+        self.derive("nuee/v1/group-swarm-secret")
     }
 
     /// Secret of the group's API on `nuee/http/0`.
     pub fn admin_secret(&self) -> [u8; 16] {
-        self.derive("nuee group admin secret 0")
+        self.derive("nuee/v1/group-admin-secret")
     }
 
     /// Secret of the read-only channel on `nuee/name/0`.
     pub fn public_secret(&self) -> [u8; 16] {
-        self.derive("nuee group public secret 0")
+        self.derive("nuee/v1/group-public-secret")
     }
 
     fn derive(&self, context: &str) -> [u8; 16] {
         let mut out = [0; 16];
-        out.copy_from_slice(&blake3::derive_key(context, &self.secret)[..16]);
+        let okm = pqbox::kdf::hkdf_sha256(&self.secret, &[], context.as_bytes(), out.len())
+            .unwrap_or_else(|e| unreachable!("a 16-byte HKDF output is refused: {e}"));
+        out.copy_from_slice(&okm);
         out
     }
 }
@@ -179,8 +185,8 @@ fn encode_payload<T: Serialize>(body: &T) -> String {
         Ok(b) => bytes.extend_from_slice(&b),
         Err(e) => unreachable!("link bodies are bounded well below the cap: {e}"),
     }
-    let sum = blake3::hash(&bytes);
-    bytes.extend_from_slice(&sum.as_bytes()[..CHECKSUM_LEN]);
+    let sum = pqbox::hash::blake3(&bytes);
+    bytes.extend_from_slice(&sum[..CHECKSUM_LEN]);
     data_encoding::BASE32_NOPAD.encode(&bytes)
 }
 
@@ -220,7 +226,7 @@ fn decode_payload<T: DeserializeOwned>(payload: &str) -> Result<T, LinkError> {
         return Err(LinkError::Truncated);
     }
     let (data, sum) = bytes.split_at(bytes.len() - CHECKSUM_LEN);
-    if blake3::hash(data).as_bytes()[..CHECKSUM_LEN] != *sum {
+    if pqbox::hash::blake3(data)[..CHECKSUM_LEN] != *sum {
         return Err(LinkError::Truncated);
     }
     decode_with_limit(&data[1..], MAX_LINK_BODY).map_err(|_| LinkError::Corrupt)

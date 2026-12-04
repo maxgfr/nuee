@@ -19,8 +19,6 @@ n0-watcher = { workspace = true }
 bytes = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 futures-lite = { workspace = true }
-hmac = { workspace = true }
-sha2 = { workspace = true }
 postcard = { workspace = true, features = ["alloc"] }
 tracing = { workspace = true }
 thiserror = { workspace = true }

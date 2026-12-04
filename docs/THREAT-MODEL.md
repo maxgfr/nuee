@@ -11,9 +11,10 @@ in the guides next to it (`GPU.md`, `TRAINING.md`, `STORAGE.md`, `HOSTING.md`, `
   runs `nuee join` or opens a join link in a browser.
 - **Coordinator machine**: same, plus its identity key and the link secrets it issued.
 - **Result integrity**: the outputs a coordinator accepts and writes to disk.
-- **Shared content**: files and sites shared through `F`/`S` links, and the age keys that
+- **Shared content**: files and sites shared through `F`/`S` links, and the key seeds that
   decrypt them.
-- **Secrets**: endpoint secret keys, 16-byte link secrets, access tokens, relay tokens.
+- **Secrets**: endpoint secret keys (and the pqbox signing keys derived from them), group keys,
+  16-byte link secrets, access tokens, relay tokens.
 - **Privacy**: IP addresses and who participates in which swarm.
 - **The web origin** `maxgfr.github.io`: whatever runs there runs with the authority of the app.
 
@@ -149,8 +150,9 @@ filter.
 
 Mitigations:
 
-- Each result is signed by the worker over `nuee/result/0 || lease || output_hash`; the output
-  hash is recomputed. A bad signature or hash bans the peer immediately.
+- Each result is signed by the worker over `nuee/v1/result || lease || output_hash` with a
+  `pqbox-max` composite signature (ML-DSA-87 + ECDSA P-384), checked against the key the worker
+  announced when it was admitted; the output hash is recomputed. A bad signature or hash bans the peer immediately.
   *`nuee-proto::id::{sign_result, verify_result}`, `nuee-core::coordinator::on_result`.*
 - `Sample` mode: the coordinator recomputes a share of results itself (`sample_permille`,
   default 10 %) and sends canary leases with known answers. `Full` mode adds a second execution
@@ -231,7 +233,10 @@ Mitigations:
 
 - The coordinator's public key is inside the link; QUIC/TLS 1.3 authenticates both ends with
   their keys, so a worker only talks to that key. *iroh, `nuee-net::endpoint`.*
-- Manifests must be signed by that key (`nuee/manifest/0`) and name it as coordinator.
+- The link also names the coordinator's `pqbox-max` signing key by its fingerprint. Manifests
+  must be signed by that key (`nuee/v1/manifest`, ML-DSA-87 + ECDSA P-384) and name the
+  coordinator, so a manifest stays authentic even against an attacker able to forge the
+  classical Ed25519 identity.
   *`nuee-proto::manifest::SignedManifest::open`, called in `nuee-core::worker`.*
 - A 48-bit, six-emoji fingerprint derived only from the coordinator's key, shown on both sides
   for comparison aloud. *`nuee-proto::fingerprint`.*
@@ -244,8 +249,8 @@ not a determined offline search against a specific fingerprint over a long time.
 
 Mitigations:
 
-- Admission proof `HMAC-SHA256(secret, label || worker || coordinator)` compared in constant
-  time; it binds both identities so it cannot be replayed elsewhere.
+- Admission proof `HMAC-SHA-256(secret, label || worker || coordinator)` (pqbox) compared in
+  constant time; it binds both identities so it cannot be replayed elsewhere.
   *`nuee-proto::id::{proof, check_proof}`, `nuee-net::admit::Admission::verify`.*
 - `Hello` within 5 s, at most 64 handshakes pending, five failed hellos in 60 s (wrong proof or
   no hello before the deadline) refuse the remote for 60 s, on every ALPN that checks a proof
@@ -284,8 +289,10 @@ the network are out of scope.
 ### 4.6 Eavesdropping
 
 Mitigations: iroh QUIC is end-to-end encrypted, including through relays; WebRTC data channels
-use DTLS; shared files are encrypted with age before leaving the sharer, so pinners and relays
-only see ciphertext. *iroh, `nuee-store::crypt`, `nuee-net::rtc`.*
+use DTLS; shared files are encrypted with pqbox (`pqbox-max`: ML-KEM-1024 + ECDH P-384 hybrid
+key encapsulation, XChaCha20-Poly1305) before leaving the sharer, so pinners and relays only see
+ciphertext, and that ciphertext is meant to stay confidential against a future quantum computer
+("harvest now, decrypt later"). *iroh, `nuee-store::crypt`, `nuee-net::rtc`.*
 
 Residual risk: **relay operators see IP addresses and connection metadata**; **WebRTC, when a
 presenter enables it, exposes the IP addresses of the presenter and of each participant who
@@ -416,7 +423,7 @@ member that serves altered bytes; a coordinator or member that tries to read sto
 
 Mitigations:
 
-- Members only ever receive age ciphertext and a pin link without the key; the coordinator
+- Members only ever receive pqbox ciphertext and a pin link without the key; the coordinator
   never gets the key either. *`nuee-store::durable`, `nuee-store::crypt`.*
 - Every byte fetched is verified against the BLAKE3 root while it streams (bao), so altered
   bytes are refused. *iroh-blobs, `nuee-store::share`.*
@@ -464,13 +471,14 @@ a command smuggled through a standing shard rule.
 
 Mitigations:
 
-- The roster is signed by a group key held by the machine that created the group; signature,
-  group and consistency are checked before use. *`nuee-proto::group::SignedRoster::open`.*
+- The roster is signed by a `pqbox-max` group key held by the machine that created the group;
+  the link names that key by its fingerprint, and key, signature, group and consistency are
+  checked before use. *`nuee-proto::group::SignedRoster::open`.*
 - A roster only replaces one of a higher revision, so an old roster cannot restore a removed
   member. *`Roster::replaces`, `Anchor::update_roster`.*
 - The swarm admits roster members only, whatever the link proves, and the list changes with the
-  roster. Other API routes need a roster member or a key it delegated, by a signature over that
-  key; delegations end with the roster. *`Gatekeeper`, `AdminHandler::stream`, `Anchor::delegate`.*
+  roster. Other API routes need a roster member or a key it delegated, by a `pqbox-max`
+  signature over that key made with the member key the roster names; delegations end with the roster. *`Gatekeeper`, `AdminHandler::stream`, `Anchor::delegate`.*
 - Workers only follow the keeper named by a verified roster. *`cmd::group::up`.*
 - A standing rule (`--allow-repo`) is off by default, needs a sandbox or `group up` refuses to
   start, and matches one command in the shard or build wrapper, its placeholders standing for
@@ -509,6 +517,32 @@ machines are on line, their slots and progress, the names and progress of the la
 number of files kept and the names of the sites; never a file name, command, manifest or link
 (*`overview_of`*). `group host` writes the new keeper's key into its install files, which are as
 secret as that key until deleted.
+
+### 4.17 Cryptography
+
+Every cryptographic operation nuee performs itself goes through
+[pqbox](https://github.com/maxgfr/pqbox) with its default suite `pqbox-max`; nuee implements no
+primitive of its own.
+
+| Use | Construction |
+|---|---|
+| File and site encryption (`F`/`S` links, durable files, group files) | hybrid KEM ML-KEM-1024 + ECDH P-384, HKDF-SHA-256, XChaCha20-Poly1305 in 64 KiB chunks |
+| Result, manifest, roster and delegation signatures | composite ML-DSA-87 + ECDSA P-384 |
+| Admission proofs, access tokens | HMAC-SHA-256, constant-time comparison |
+| Key derivation (signing keys from the node secret, link secrets) | HKDF-SHA-256 |
+| Content addressing | BLAKE3 |
+
+The hybrid constructions hold as long as either half holds: a break of ML-KEM or ML-DSA alone, or
+of P-384 alone (for example by a quantum computer), is not enough. No password-derived key is
+used.
+
+What stays classical, because the protocols impose it: the iroh transport (Ed25519 endpoint
+identities, QUIC with TLS 1.3 and X25519 key exchange, relays) and WebRTC DTLS. An attacker who
+breaks those can observe metadata and the traffic of jobs, but not read shared files (sealed
+end to end with pqbox) nor forge results, manifests or rosters (all signed with `pqbox-max`
+keys). Endpoint ids are therefore still Ed25519 public keys; links name the coordinator's or
+group's `pqbox-max` key next to them. The web app's own SHA-256 checks of downloaded model files
+(WebCrypto, against pinned digests) involve no key.
 
 ## 5. Release rule
 

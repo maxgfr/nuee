@@ -1,161 +1,152 @@
-//! tar packing with strict unpacking rules, and age (X25519) encryption.
+//! tar packing with strict unpacking rules, and pqbox encryption (suite `pqbox-max`).
 //!
 //! The archive is encrypted as a whole so that file names never leave the machine in clear.
-//! The 32-byte X25519 secret travels in the link (`FileLink.key`).
+//! The link (`FileLink.key`) carries a 32-byte seed; HKDF-SHA-256 expands it into a
+//! `pqbox-max` KEM key (ML-KEM-1024 + ECDH P-384). The encrypted file is
+//!
+//! ```text
+//! version (1 byte, FILE_VERSION)
+//! sealed box (pqbox-max, to the seed's KEM key) of a fresh 32-byte file key
+//! chunk 0 || chunk 1 || ... || chunk n
+//! chunk i = pqbox AEAD (XChaCha20-Poly1305, file key) of 64 KiB of plaintext,
+//!           with associated data "nuee/v1/file" || i (u64 BE) || last (1 byte)
+//! ```
+//!
+//! An unknown version byte is refused. Every chunk but the last holds exactly 64 KiB; the last one, flagged in its associated
+//! data, holds 0 to 64 KiB. Reordered, dropped, truncated or appended chunks fail to decrypt.
+//! The file key is fresh for every file, so chunks cannot move between files either. Like
+//! age's STREAM construction, this only frames pqbox primitives: nothing is implemented here.
 
 use std::io::{self, Read, Write};
-use std::iter;
+
+use nuee_proto::{SUITE, derive_key, rng};
+use pqbox::aead::{self, Algorithm};
+use pqbox::kem;
 
 use crate::StoreError;
 
-const BECH32_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const AGE_SECRET_HRP: &str = "age-secret-key-";
-const COPY_BUF: usize = 64 * 1024;
+/// Version byte at the start of every encrypted file; any other value is refused.
+pub const FILE_VERSION: u8 = 1;
+/// Plaintext bytes per chunk.
+pub const CHUNK: usize = 64 * 1024;
+/// HKDF label turning a link seed into its KEM key.
+const KEY_FILE: &[u8] = b"nuee/v1/file-key";
+/// Associated data prefix of every chunk.
+const CHUNK_AAD: &[u8] = b"nuee/v1/file";
+/// Bytes a chunk adds to its plaintext: pqbox header, nonce and tag.
+const CHUNK_OVERHEAD: usize = pqbox::format::HEADER_LEN + aead::XCHACHA_NONCE_LEN + aead::TAG_LEN;
+/// Encoded size of a full chunk.
+const FRAME: usize = CHUNK + CHUNK_OVERHEAD;
 
 // ---------------------------------------------------------------------------------------------
 // Keys.
 
-/// An age X25519 identity as the raw 32-byte secret carried by file links.
+/// The 32-byte seed carried by file links, from which the `pqbox-max` KEM key of the content
+/// is derived.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AgeKey(pub [u8; 32]);
+pub struct FileKey(pub [u8; 32]);
 
-impl std::fmt::Debug for AgeKey {
+impl std::fmt::Debug for FileKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AgeKey(..)")
+        f.write_str("FileKey(..)")
     }
 }
 
-impl AgeKey {
+impl FileKey {
     /// A fresh key from the system random source.
-    pub fn generate() -> Result<AgeKey, StoreError> {
+    pub fn generate() -> Result<FileKey, StoreError> {
         let a = nuee_proto::new_secret16()?;
         let b = nuee_proto::new_secret16()?;
         let mut key = [0u8; 32];
         key[..16].copy_from_slice(&a);
         key[16..].copy_from_slice(&b);
-        Ok(AgeKey(key))
+        Ok(FileKey(key))
     }
 
-    /// The age identity holding this secret.
-    pub fn identity(&self) -> age::x25519::Identity {
-        let encoded = bech32_encode(AGE_SECRET_HRP, &self.0).to_uppercase();
-        encoded
-            .parse()
-            .unwrap_or_else(|e| unreachable!("a well-formed age secret key is rejected: {e}"))
-    }
-
-    /// The secret of an age identity.
-    pub fn from_identity(identity: &age::x25519::Identity) -> Option<AgeKey> {
-        use age::secrecy::ExposeSecret;
-        let encoded = identity.to_string();
-        let bytes = bech32_decode(AGE_SECRET_HRP, encoded.expose_secret())?;
-        Some(AgeKey(bytes.try_into().ok()?))
+    /// The `pqbox-max` KEM key this seed stands for (HKDF-SHA-256 of the seed).
+    pub fn kem_key(&self) -> kem::SecretKey {
+        derive_key(&self.0, KEY_FILE, kem::secret_key_len(SUITE), |raw| {
+            kem::SecretKey::from_raw(SUITE, raw)
+        })
     }
 }
 
-fn bech32_polymod(values: impl Iterator<Item = u8>) -> u32 {
-    const GEN: [u32; 5] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-    let mut chk: u32 = 1;
-    for v in values {
-        let top = chk >> 25;
-        chk = ((chk & 0x1ff_ffff) << 5) ^ u32::from(v);
-        for (i, g) in GEN.iter().enumerate() {
-            if (top >> i) & 1 == 1 {
-                chk ^= g;
-            }
-        }
-    }
-    chk
+/// Size of the header of every encrypted file: version byte and sealed file key.
+pub fn header_len() -> usize {
+    1 + aead::KEY_LEN + pqbox::seal::overhead(SUITE)
 }
 
-fn hrp_expand(hrp: &str) -> Vec<u8> {
-    let b = hrp.as_bytes();
-    b.iter()
-        .map(|c| c >> 5)
-        .chain(iter::once(0))
-        .chain(b.iter().map(|c| c & 31))
-        .collect()
-}
-
-fn to_5bit(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() * 8 / 5 + 1);
-    let mut acc: u32 = 0;
-    let mut bits = 0;
-    for &b in data {
-        acc = (acc << 8) | u32::from(b);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            out.push(((acc >> bits) & 31) as u8);
-        }
-    }
-    if bits > 0 {
-        out.push(((acc << (5 - bits)) & 31) as u8);
-    }
-    out
-}
-
-fn bech32_encode(hrp: &str, data: &[u8]) -> String {
-    let data5 = to_5bit(data);
-    let mut values = hrp_expand(hrp);
-    values.extend_from_slice(&data5);
-    values.extend_from_slice(&[0; 6]);
-    let pm = bech32_polymod(values.into_iter()) ^ 1;
-    let checksum = (0..6).map(|i| ((pm >> (5 * (5 - i))) & 31) as u8);
-    let mut out = String::with_capacity(hrp.len() + 1 + data5.len() + 6);
-    out.push_str(hrp);
-    out.push('1');
-    for v in data5.into_iter().chain(checksum) {
-        out.push(char::from(BECH32_CHARSET[usize::from(v)]));
-    }
-    out
-}
-
-fn bech32_decode(hrp: &str, s: &str) -> Option<Vec<u8>> {
-    let lower = s.to_ascii_lowercase();
-    let rest = lower.strip_prefix(hrp)?.strip_prefix('1')?;
-    let values: Vec<u8> = rest
-        .bytes()
-        .map(|c| BECH32_CHARSET.iter().position(|&x| x == c).map(|p| p as u8))
-        .collect::<Option<_>>()?;
-    if values.len() < 6 {
-        return None;
-    }
-    let mut all = hrp_expand(hrp);
-    all.extend_from_slice(&values);
-    if bech32_polymod(all.into_iter()) != 1 {
-        return None;
-    }
-    let data5 = values.get(..values.len() - 6)?;
-    let mut out = Vec::with_capacity(data5.len() * 5 / 8);
-    let mut acc: u32 = 0;
-    let mut bits = 0;
-    for &v in data5 {
-        acc = (acc << 5) | u32::from(v);
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    if bits >= 5 || (acc & ((1 << bits) - 1)) != 0 {
-        return None;
-    }
-    Some(out)
+/// Size of the encryption of `plain` bytes.
+pub fn ciphertext_len(plain: u64) -> u64 {
+    let chunk = CHUNK as u64;
+    let chunks = plain.div_ceil(chunk).max(1);
+    header_len() as u64 + plain + chunks * CHUNK_OVERHEAD as u64
 }
 
 // ---------------------------------------------------------------------------------------------
 // Encryption.
 
+fn chunk_aad(index: u64, last: bool) -> Vec<u8> {
+    [CHUNK_AAD, &index.to_be_bytes(), &[u8::from(last)]].concat()
+}
+
+/// Reads until `buf` is full or the input ends; returns the bytes read.
+fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        let Some(rest) = buf.get_mut(n..) else { break };
+        match r.read(rest) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+fn pqbox_failure(what: &str, e: pqbox::Error) -> StoreError {
+    StoreError::Store(format!("cannot {what}: {e}"))
+}
+
 /// Encrypts everything read from `plaintext` into `out` with a fresh key, which is returned.
-pub fn encrypt<R: Read, W: Write>(mut plaintext: R, out: W) -> Result<AgeKey, StoreError> {
-    let key = AgeKey::generate()?;
-    let recipient = key.identity().to_public();
-    let encryptor = age::Encryptor::with_recipients(iter::once(&recipient as &dyn age::Recipient))
-        .map_err(|e| StoreError::Store(format!("cannot set up encryption: {e}")))?;
-    let mut writer = encryptor.wrap_output(out)?;
-    io::copy(&mut plaintext, &mut writer)?;
-    writer.finish()?;
+pub fn encrypt<R: Read, W: Write>(mut plaintext: R, mut out: W) -> Result<FileKey, StoreError> {
+    let key = FileKey::generate()?;
+    let mut rng = rng();
+    let file_key = aead::generate_key(&mut rng);
+    let header = pqbox::seal(key.kem_key().public_key(), &file_key[..], &mut rng)
+        .map_err(|e| pqbox_failure("seal the file key", e))?;
+    out.write_all(&[FILE_VERSION])?;
+    out.write_all(&header)?;
+    let mut cur = vec![0u8; CHUNK];
+    let mut next = vec![0u8; CHUNK];
+    let mut n = read_full(&mut plaintext, &mut cur)?;
+    let mut index = 0u64;
+    loop {
+        let (last, m) = if n < CHUNK {
+            (true, 0)
+        } else {
+            let m = read_full(&mut plaintext, &mut next)?;
+            (m == 0, m)
+        };
+        let part = cur.get(..n).unwrap_or_default();
+        let frame = aead::encrypt(
+            Algorithm::XChaCha20Poly1305,
+            &file_key[..],
+            part,
+            &chunk_aad(index, last),
+            &mut rng,
+        )
+        .map_err(|e| pqbox_failure("encrypt", e))?;
+        out.write_all(&frame)?;
+        if last {
+            break;
+        }
+        std::mem::swap(&mut cur, &mut next);
+        n = m;
+        index += 1;
+    }
+    out.flush()?;
     Ok(key)
 }
 
@@ -164,51 +155,68 @@ pub fn encrypt<R: Read, W: Write>(mut plaintext: R, out: W) -> Result<AgeKey, St
 /// A wrong key and any altered byte are both reported as [`StoreError::Decrypt`]; nothing
 /// written to `out` can be trusted after an error.
 pub fn decrypt<R: Read, W: Write>(
-    ciphertext: R,
-    key: &AgeKey,
+    mut ciphertext: R,
+    key: &FileKey,
     mut out: W,
 ) -> Result<u64, StoreError> {
-    let identity = key.identity();
-    let decryptor = age::Decryptor::new_buffered(io::BufReader::new(ciphertext))
-        .map_err(|e| StoreError::Decrypt(format!("not an age file: {e}")))?;
-    let mut reader = decryptor
-        .decrypt(iter::once(&identity as &dyn age::Identity))
-        .map_err(|e| match e {
-            age::DecryptError::NoMatchingKeys => {
-                StoreError::Decrypt("the link's key does not open this file (wrong key)".into())
-            }
-            other => StoreError::Decrypt(other.to_string()),
-        })?;
-    let mut buf = vec![0u8; COPY_BUF];
+    let mut header = vec![0u8; header_len()];
+    if read_full(&mut ciphertext, &mut header)? < header.len() {
+        return Err(StoreError::Decrypt(
+            "not an encrypted nuee file, or truncated".into(),
+        ));
+    }
+    let (version, sealed) = header
+        .split_first()
+        .ok_or_else(|| StoreError::Decrypt("not an encrypted nuee file, or truncated".into()))?;
+    if *version != FILE_VERSION {
+        return Err(StoreError::Decrypt(format!(
+            "encrypted file format version {version} is not supported; update nuee"
+        )));
+    }
+    let file_key = pqbox::open(&key.kem_key(), sealed).map_err(|_| {
+        StoreError::Decrypt(
+            "the link's key does not open this file (wrong key or altered header)".into(),
+        )
+    })?;
+    let corrupted = || StoreError::Decrypt("the ciphertext is corrupted or truncated".into());
+    let mut cur = vec![0u8; FRAME];
+    let mut next = vec![0u8; FRAME];
+    let mut n = read_full(&mut ciphertext, &mut cur)?;
     let mut total = 0u64;
+    let mut index = 0u64;
     loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                return Err(StoreError::Decrypt(format!(
-                    "the ciphertext is corrupted or truncated: {e}"
-                )));
-            }
+        let (last, m) = if n < FRAME {
+            (true, 0)
+        } else {
+            let m = read_full(&mut ciphertext, &mut next)?;
+            (m == 0, m)
         };
-        let chunk = buf.get(..n).unwrap_or_default();
-        out.write_all(chunk)?;
-        total += n as u64;
+        let frame = cur.get(..n).unwrap_or_default();
+        let plain =
+            aead::decrypt(&file_key, frame, &chunk_aad(index, last)).map_err(|_| corrupted())?;
+        out.write_all(&plain)?;
+        total += plain.len() as u64;
+        if last {
+            break;
+        }
+        std::mem::swap(&mut cur, &mut next);
+        n = m;
+        index += 1;
     }
     out.flush()?;
     Ok(total)
 }
 
 /// Encrypts `plaintext` in memory with a fresh key.
-pub fn encrypt_bytes(plaintext: &[u8]) -> Result<(Vec<u8>, AgeKey), StoreError> {
-    let mut out = Vec::with_capacity(plaintext.len() + 256);
+pub fn encrypt_bytes(plaintext: &[u8]) -> Result<(Vec<u8>, FileKey), StoreError> {
+    let len = usize::try_from(ciphertext_len(plaintext.len() as u64)).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(len);
     let key = encrypt(plaintext, &mut out)?;
     Ok((out, key))
 }
 
 /// Decrypts `ciphertext` in memory.
-pub fn decrypt_bytes(ciphertext: &[u8], key: &AgeKey) -> Result<Vec<u8>, StoreError> {
+pub fn decrypt_bytes(ciphertext: &[u8], key: &FileKey) -> Result<Vec<u8>, StoreError> {
     let mut out = Vec::with_capacity(ciphertext.len());
     decrypt(ciphertext, key, &mut out)?;
     Ok(out)
@@ -499,18 +507,96 @@ mod native {
 mod tests {
     use super::*;
 
+    fn noise(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8)
+            .collect()
+    }
+
+    fn refused(cipher: &[u8], key: &FileKey) -> bool {
+        matches!(decrypt_bytes(cipher, key), Err(StoreError::Decrypt(_)))
+    }
+
     #[test]
-    fn key_round_trips_through_age() {
-        let key = AgeKey([7; 32]);
-        let id = key.identity();
-        assert_eq!(AgeKey::from_identity(&id), Some(key));
-        let fresh = age::x25519::Identity::generate();
-        let k = AgeKey::from_identity(&fresh).expect("decode");
-        use age::secrecy::ExposeSecret;
-        assert_eq!(
-            k.identity().to_string().expose_secret(),
-            fresh.to_string().expose_secret()
-        );
+    fn round_trips_at_chunk_boundaries() {
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 17] {
+            let plain = noise(len);
+            let (cipher, key) = encrypt_bytes(&plain).expect("encrypt");
+            assert_eq!(cipher.len() as u64, ciphertext_len(len as u64), "{len}");
+            assert_eq!(
+                decrypt_bytes(&cipher, &key).expect("decrypt"),
+                plain,
+                "{len}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_file_gets_a_fresh_key() {
+        let (a, ka) = encrypt_bytes(b"same").expect("encrypt");
+        let (b, kb) = encrypt_bytes(b"same").expect("encrypt");
+        assert_ne!(ka, kb);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused() {
+        let (cipher, key) = encrypt_bytes(&noise(1000)).expect("encrypt");
+        let mut other = key.clone();
+        other.0[0] ^= 1;
+        let err = decrypt_bytes(&cipher, &other).expect_err("wrong key");
+        assert!(err.to_string().contains("wrong key"), "{err}");
+        assert!(refused(&cipher, &FileKey::generate().expect("key")));
+    }
+
+    #[test]
+    fn tampering_is_refused() {
+        let plain = noise(2 * CHUNK + 100);
+        let (cipher, key) = encrypt_bytes(&plain).expect("encrypt");
+        let header = header_len();
+        // A flipped bit in the version byte, the sealed header, each chunk and the last tag.
+        for at in [0, 10, header + 40, header + FRAME + 40, cipher.len() - 1] {
+            let mut bad = cipher.clone();
+            bad[at] ^= 1;
+            assert!(refused(&bad, &key), "byte {at}");
+        }
+        // Truncated: inside the header, a whole final chunk dropped, the last byte dropped.
+        for len in [header - 1, header + 2 * FRAME, cipher.len() - 1] {
+            assert!(refused(&cipher[..len], &key), "truncated to {len}");
+        }
+        // Appended bytes, and an extra copy of a full chunk.
+        let mut longer = cipher.clone();
+        longer.push(0);
+        assert!(refused(&longer, &key));
+        let mut repeated = cipher[..header + FRAME].to_vec();
+        repeated.extend_from_slice(&cipher[header..]);
+        assert!(refused(&repeated, &key));
+        // The two full chunks swapped.
+        let mut swapped = cipher[..header].to_vec();
+        swapped.extend_from_slice(&cipher[header + FRAME..header + 2 * FRAME]);
+        swapped.extend_from_slice(&cipher[header..header + FRAME]);
+        swapped.extend_from_slice(&cipher[header + 2 * FRAME..]);
+        assert!(refused(&swapped, &key));
+    }
+
+    #[test]
+    fn an_unknown_version_is_refused() {
+        let (mut cipher, key) = encrypt_bytes(b"versioned").expect("encrypt");
+        assert_eq!(cipher[0], FILE_VERSION);
+        for version in [0, 2, 255] {
+            cipher[0] = version;
+            let err = decrypt_bytes(&cipher, &key).expect_err("unknown version");
+            assert!(err.to_string().contains("not supported"), "{err}");
+        }
+    }
+
+    #[test]
+    fn chunks_do_not_move_between_files() {
+        let (a, key) = encrypt_bytes(&noise(10)).expect("encrypt");
+        let (b, _) = encrypt_bytes(&noise(10)).expect("encrypt");
+        let mut mixed = a[..header_len()].to_vec();
+        mixed.extend_from_slice(&b[header_len()..]);
+        assert!(refused(&mixed, &key));
     }
 
     #[test]

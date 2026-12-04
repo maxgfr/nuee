@@ -12,7 +12,8 @@ use nuee_core::{
 };
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, ByeReason, Caps, Comparator, EndpointId, FailKind,
-    Hash, LocalLimits, Manifest, Msg, Payload, SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    Hash, LocalLimits, Manifest, Msg, NodeKey, Payload, TaskKind, VerifyKey, VerifyMode,
+    VerifyPolicy,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -100,6 +101,7 @@ enum Ev {
 
 struct SimWorker {
     id: EndpointId,
+    key: VerifyKey,
     worker: Worker,
     behavior: Behavior,
     speed: u64,
@@ -144,15 +146,15 @@ struct Sim {
 }
 
 fn truth(input: &[u8]) -> Vec<u8> {
-    blake3::hash(input).as_bytes().to_vec()
+    nuee_proto::Hash::of(input).0.to_vec()
 }
 
-fn key(seed: u64, n: u64) -> SecretKey {
+fn key(seed: u64, n: u64) -> NodeKey {
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&seed.to_le_bytes());
     bytes[8..16].copy_from_slice(&n.to_le_bytes());
     bytes[16] = 0x5a;
-    SecretKey::from_bytes(&bytes)
+    NodeKey::from_bytes(&bytes)
 }
 
 fn input_of(task: u32) -> Vec<u8> {
@@ -207,7 +209,7 @@ impl Sim {
         let ckey = key(spec.seed, 0);
         let coord_id = ckey.public();
         let local_slots = cfg.local_slots.max(cfg.verify_slots);
-        let coord = Coordinator::new(cfg, Box::new(ckey));
+        let coord = Coordinator::new(cfg, Box::new(ckey.clone()));
         let mut workers = Vec::new();
         let mut index = BTreeMap::new();
         let plan: Vec<Behavior> = std::iter::repeat_n(Behavior::Honest, spec.honest)
@@ -230,11 +232,13 @@ impl Sim {
                     limits: LocalLimits::default(),
                 },
                 coord_id,
-                Box::new(k),
+                ckey.key_id(),
+                Box::new(k.clone()),
             );
             index.insert(id, i);
             workers.push(SimWorker {
                 id,
+                key: k.verify_key(),
                 worker,
                 behavior,
                 speed,
@@ -416,8 +420,8 @@ impl Sim {
                     return;
                 };
                 sw.connected = true;
-                let (id, caps) = (sw.id, caps(2));
-                let a = self.coord.admitted(self.now, id, caps);
+                let (id, caps, key) = (sw.id, caps(2), sw.key.clone());
+                let a = self.coord.admitted(self.now, id, caps, key);
                 self.coord_actions(a);
             }
             Ev::ToCoord { from, msg } => {
@@ -1004,7 +1008,7 @@ fn approval_flow_and_full_swarm() {
     let d = key(6, 3).public();
     let e = key(6, 4).public();
 
-    let out = c.admitted(0, a, caps(1));
+    let out = c.admitted(0, a, caps(1), key(6, 1).verify_key());
     assert_eq!(sends(&out, a), vec![Msg::Pending]);
     assert!(out.iter().any(|x| matches!(
         x,
@@ -1017,7 +1021,7 @@ fn approval_flow_and_full_swarm() {
         Action::Event(Event::PeerJoined { peer, .. }) if *peer == a
     )));
 
-    c.admitted(2, b, caps(1));
+    c.admitted(2, b, caps(1), key(6, 2).verify_key());
     let out = c.approve(3, b, false);
     assert_eq!(
         sends(&out, b),
@@ -1027,9 +1031,9 @@ fn approval_flow_and_full_swarm() {
     );
     assert_eq!(closed(&out, b), Some(ByeReason::Rejected));
 
-    let out = c.admitted(4, d, caps(1));
+    let out = c.admitted(4, d, caps(1), key(6, 3).verify_key());
     assert_eq!(sends(&out, d), vec![Msg::Pending]);
-    let out = c.admitted(5, e, caps(1));
+    let out = c.admitted(5, e, caps(1), key(6, 4).verify_key());
     assert_eq!(
         sends(&out, e),
         vec![Msg::Bye {
@@ -1098,7 +1102,7 @@ fn an_unsupported_peer_is_excluded_from_that_job_only() {
     }
     c.drain();
     let a = key(14, 1).public();
-    c.admitted(0, a, caps(1));
+    c.admitted(0, a, caps(1), key(14, 1).verify_key());
     let leases = |out: &[Action]| -> Vec<(u64, u32)> {
         sends(out, a)
             .into_iter()

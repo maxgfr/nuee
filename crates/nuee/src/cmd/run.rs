@@ -1932,13 +1932,18 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
 
     let link = Link::Job(JobLink {
         coordinator: net.id(),
+        key: net.key_id(),
         relay: BoundedString::try_from(Ctx::relay_string(&net).as_str())
             .map_err(|_| anyhow::anyhow!("relay URL too long for a link"))?,
         secret,
     });
     let url = link.to_url(&ctx.global.web_base);
-    ctx.ui
-        .show_link("job", &url, Some(&net.id()), args.qr_svg.as_deref())?;
+    ctx.ui.show_link(
+        "job",
+        &url,
+        Some(net.id().as_bytes()),
+        args.qr_svg.as_deref(),
+    )?;
     ctx.ui.note(&format!(
         "{} tasks, verify {:?}, {} local slots, outputs in {}",
         total,
@@ -2022,7 +2027,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     ctx.ui.emit(
                         "peer",
                         json!({ "id": peer.to_string(), "state": "pending",
-                                "fingerprint": nuee_proto::fingerprint(&peer).to_vec() }),
+                                "fingerprint": nuee_proto::fingerprint(peer.as_bytes()).to_vec() }),
                     );
                     let question = admit_question(&peer, &caps);
                     let yes =
@@ -2323,7 +2328,7 @@ pub(crate) fn admit_question(peer: &EndpointId, caps: &nuee_proto::Caps) -> Stri
     format!(
         "admit peer {peer} ({}, fingerprint {})?",
         crate::ui::clean(caps.agent.as_str()),
-        nuee_proto::fingerprint_string(peer)
+        nuee_proto::fingerprint_string(peer.as_bytes())
     )
 }
 

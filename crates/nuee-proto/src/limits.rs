@@ -39,6 +39,8 @@ pub const MAX_LINK_PROVIDERS: usize = 4;
 pub const MAX_MANIFEST: usize = 64 * KIB;
 /// Largest encoded group roster.
 pub const MAX_ROSTER: usize = 64 * KIB;
+/// Largest encoded signed roster: the roster, the group's verification key and its signature.
+pub const MAX_SIGNED_ROSTER: usize = MAX_ROSTER + 8 * KIB;
 /// Default task deadline, in milliseconds.
 pub const DEFAULT_DEADLINE_MS: u32 = 60_000;
 /// Lower clamp of a per-peer deadline, in milliseconds.

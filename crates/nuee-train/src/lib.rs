@@ -126,7 +126,7 @@ impl Layout {
 
     /// BLAKE3 over names and shapes; two parameter sets with the same hash line up.
     pub fn hash(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
+        let mut h = pqbox::hash::Hasher::new(pqbox::hash::Algorithm::Blake3);
         h.update(b"nuee/layout/0");
         h.update(&(self.names.len() as u64).to_le_bytes());
         for (name, shape) in self.names.iter().zip(&self.shapes) {
@@ -137,7 +137,7 @@ impl Layout {
                 h.update(&(*d as u64).to_le_bytes());
             }
         }
-        *h.finalize().as_bytes()
+        h.finalize()
     }
 }
 
@@ -298,13 +298,13 @@ impl Params {
 
     /// BLAKE3 of the layout and every value; identifies one version of the parameters.
     pub fn hash(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
+        let mut h = pqbox::hash::Hasher::new(pqbox::hash::Algorithm::Blake3);
         h.update(b"nuee/params/0");
         h.update(&self.layout_hash());
         for x in &self.data {
             h.update(&x.to_le_bytes());
         }
-        *h.finalize().as_bytes()
+        h.finalize()
     }
 }
 

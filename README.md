@@ -99,9 +99,9 @@ More recipes, each run as written: [real examples](https://maxgfr.github.io/nuee
 - **Training.** `nuee train` runs DiLoCo with WebAssembly trainers (recomputed bit for bit,
   browsers included) or native trainers (robust aggregation). See
   [docs/TRAINING.md](docs/TRAINING.md).
-- **Files.** `nuee share` encrypts files or folders with [age](https://age-encryption.org)
-  before they leave the machine and prints a link; `nuee get` or the web page downloads,
-  decrypts and checks them against BLAKE3. `nuee pin` keeps a ciphertext-only copy and serves
+- **Files.** `nuee share` encrypts files or folders with [pqbox](https://github.com/maxgfr/pqbox)
+  (hybrid post-quantum suite `pqbox-max`) before they leave the machine and prints a link;
+  `nuee get` or the web page downloads, decrypts and checks them against BLAKE3. `nuee pin` keeps a ciphertext-only copy and serves
   it, so the original sender can go offline.
 - **Durable storage.** `share --replicas N --on <swarm>` keeps copies on members that offered
   space (`join --store`), repairs them when a holder disappears and checks holders with storage
@@ -212,12 +212,12 @@ $ nuee selftest       # offline: no key, no network, no files
 ✓ demo modules: embedded: mandelbrot, toy-trainer, skycmd-arena, optdigits
 ✓ links: job, file and pin links round-trip
 ✓ manifest: manifest signatures and admission proofs hold
-✓ encryption: age encryption round-trips and detects tampering
+✓ encryption: pqbox-max encryption round-trips and refuses tampering and a wrong key
 ✓ swarm: in-memory swarm finished 6 tasks
 selftest ok
 
 $ nuee doctor         # identity, data directory, relay, wasm, GPU adapter, sandbox, clock
-$ nuee id             # node id and its fingerprint
+$ nuee id             # machine id (node id and signing key) and its fingerprint
 $ nuee completions zsh
 ```
 
@@ -243,15 +243,28 @@ air-gapped machines and for tests; the commit is checked the same way.
 
 ## Security model
 
-- **The link is the capability.** A job link carries the coordinator's public key, its relay
-  and a 16-byte secret. Anyone holding the link can join; treat it like a password. Links can
-  be read from stdin (`-`) so they do not end up in shell history.
-- **Admission** is an HMAC-SHA256 proof over both peers' keys, compared in constant time.
-  Connections are QUIC with mutual TLS 1.3 through iroh, end to end.
+- **Cryptography goes through [pqbox](https://github.com/maxgfr/pqbox).** nuee implements no
+  primitive. Its own encryption and signatures use pqbox's default suite `pqbox-max`: a hybrid
+  ML-KEM-1024 + ECDH P-384 key exchange, XChaCha20-Poly1305, and composite ML-DSA-87 + ECDSA
+  P-384 signatures (both components must verify). Admission proofs are pqbox HMAC-SHA-256,
+  derived keys pqbox HKDF-SHA-256, content hashes BLAKE3. Neither pqbox nor its post-quantum
+  dependencies have been independently audited.
+- **What stays classical.** The transport is iroh: endpoint identities are Ed25519 keys and
+  connections are QUIC with TLS 1.3, both imposed by iroh and not post-quantum. Browser lanes
+  use WebRTC DTLS. File contents, manifests, results, rosters and delegations are protected by
+  pqbox on top of that transport, end to end.
+- **The link is the capability.** A job link carries the coordinator's public key and the
+  fingerprint of its signing key, its relay and a 16-byte secret. Anyone holding the link can
+  join; treat it like a password. Links can be read from stdin (`-`) so they do not end up in
+  shell history.
+- **Admission** is an HMAC-SHA-256 proof (pqbox) over both peers' keys, compared in constant
+  time. Connections are QUIC with mutual TLS 1.3 through iroh, end to end.
 - **Fingerprints.** Six emoji (48 bits) derived only from the coordinator's key. Workers show
   them so people can compare with the coordinator's screen.
-- **Signed manifests and results.** The coordinator signs each job manifest; workers sign each
-  result. Signatures use domain separation.
+- **Signed manifests and results.** The coordinator signs each job manifest with the key its
+  link names; workers sign each result with the key they announced when they joined. Every
+  signature is a `pqbox-max` composite signature (ML-DSA-87 + ECDSA P-384) with domain
+  separation. Group rosters and delegations are signed the same way.
 - **Verification by recomputation.** In `sample` mode the coordinator reruns a share of the
   results itself and mixes in known-answer canary tasks (they catch naive cheaters; identities
   sharing state can recognise a repeated input, so the hidden recompute is the guarantee). In
@@ -267,8 +280,10 @@ air-gapped machines and for tests; the commit is checked the same way.
   outputs and time, whatever the manifest says. Modules must have zero imports and a declared
   memory maximum; Wasm features outside a fixed list (relaxed SIMD, threads and others) are
   refused.
-- **Files** are encrypted with age before leaving the machine and checked with BLAKE3 on
-  arrival. Pinners and store members only ever hold ciphertext.
+- **Files** are encrypted before leaving the machine: a `pqbox-max` sealed box (ML-KEM-1024 +
+  ECDH P-384, HKDF-SHA-256) wraps a fresh file key, and the content is XChaCha20-Poly1305 in
+  authenticated 64 KiB chunks. They are checked with BLAKE3 on arrival. Pinners and store
+  members only ever hold ciphertext.
 - **Tolerances where floats differ.** GPU, embedding and LLM outputs are compared with
   tolerances measured across backends, so a dishonest worker has that much room: up to 5 % of
   a GPU fractal tile can be wrong unnoticed. Native trainers are not recomputed at all; robust

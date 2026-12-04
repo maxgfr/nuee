@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::PROTO_VERSION;
 use crate::bounded::{BoundedBytes, BoundedString, BoundedVec};
-use crate::id::{DOMAIN_MANIFEST, EndpointId, Hash, Signature, Signer, verify_domain};
+use crate::id::{DOMAIN_MANIFEST, EndpointId, Hash, KeyId, Signature, Signer, VerifyKey};
 use crate::limits::{
     MAX_ASSET, MAX_ASSETS_PER_JOB, MAX_DEADLINE_MS, MAX_MANIFEST, MAX_MODULE, MAX_WASM_MEMORY,
 };
@@ -199,7 +199,9 @@ pub struct Manifest {
 pub struct SignedManifest {
     /// `postcard(Manifest)`.
     pub bytes: BoundedBytes<MAX_MANIFEST>,
-    /// Signature over `DOMAIN_MANIFEST || bytes`.
+    /// The coordinator's `pqbox-max` verification key.
+    pub key: VerifyKey,
+    /// `pqbox-max` composite signature over `DOMAIN_MANIFEST || bytes`.
     pub sig: Signature,
 }
 
@@ -215,6 +217,9 @@ pub enum ManifestError {
     /// Signed by someone else than the expected coordinator.
     #[error("manifest names another coordinator")]
     WrongCoordinator,
+    /// Signed with another key than the one the link names.
+    #[error("manifest signed with another key than the coordinator's")]
+    WrongKey,
     /// Unknown protocol version.
     #[error("unsupported manifest version {0}")]
     Version(u16),
@@ -319,14 +324,22 @@ impl Manifest {
         let sig = signer.sign(DOMAIN_MANIFEST, &raw);
         let bytes = BoundedBytes::try_from(raw)
             .map_err(|_| ManifestError::Invalid("manifest too large"))?;
-        Ok(SignedManifest { bytes, sig })
+        Ok(SignedManifest {
+            bytes,
+            key: signer.verify_key(),
+            sig,
+        })
     }
 }
 
 impl SignedManifest {
-    /// Verifies the signature of `coordinator`, decodes and checks every limit.
-    pub fn open(&self, coordinator: &EndpointId) -> Result<Manifest, ManifestError> {
-        if !verify_domain(coordinator, DOMAIN_MANIFEST, &self.bytes, &self.sig) {
+    /// Verifies the signature of `coordinator`, whose signing key is `key`, decodes and checks
+    /// every limit.
+    pub fn open(&self, coordinator: &EndpointId, key: &KeyId) -> Result<Manifest, ManifestError> {
+        if self.key.id() != *key {
+            return Err(ManifestError::WrongKey);
+        }
+        if !self.key.verify(DOMAIN_MANIFEST, &self.bytes, &self.sig) {
             return Err(ManifestError::BadSignature);
         }
         let manifest: Manifest = decode_with_limit(&self.bytes, MAX_MANIFEST)?;

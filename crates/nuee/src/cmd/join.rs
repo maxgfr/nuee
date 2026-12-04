@@ -345,7 +345,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             ));
         }
     };
-    let fp = nuee_proto::fingerprint(&link.coordinator);
+    let fp = nuee_proto::fingerprint(link.coordinator.as_bytes());
     ctx.ui.emit(
         "coordinator",
         json!({ "id": link.coordinator.to_string(), "fingerprint": fp.to_vec() }),

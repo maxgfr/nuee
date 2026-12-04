@@ -37,7 +37,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use nuee_net::{Net, NetConfig, NetError, RelayChoice, RelayUrl};
-use nuee_proto::SecretKey;
+use nuee_proto::{NodeKey, SecretKey};
 use nuee_store::StoreError;
 
 use crate::ui::Ui;
@@ -251,6 +251,7 @@ pub struct Ctx {
     /// Output.
     pub ui: Ui,
     key: OnceLock<SecretKey>,
+    node: OnceLock<NodeKey>,
     /// Every endpoint this run bound, closed once the verb returns (whatever its outcome).
     nets: std::sync::Mutex<Vec<Net>>,
 }
@@ -273,6 +274,15 @@ impl Ctx {
             config::load_or_create(&dir)?
         };
         Ok(self.key.get_or_init(|| key).clone())
+    }
+
+    /// The identity with its `pqbox-max` signing key (derived from the identity key).
+    pub fn node_key(&self) -> anyhow::Result<NodeKey> {
+        if let Some(k) = self.node.get() {
+            return Ok(k.clone());
+        }
+        let key = NodeKey::new(self.secret()?);
+        Ok(self.node.get_or_init(|| key).clone())
     }
 
     /// The data directory (`--data-dir`, `NUEE_DATA_DIR`, XDG, `~/.local/share/nuee`).
@@ -502,6 +512,7 @@ fn main() -> ExitCode {
         global: cli.global,
         ui,
         key: OnceLock::new(),
+        node: OnceLock::new(),
         nets: std::sync::Mutex::new(Vec::new()),
     };
     let rt = match tokio::runtime::Builder::new_multi_thread()

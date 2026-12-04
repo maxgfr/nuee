@@ -13,9 +13,8 @@ publish = false
 [dependencies]
 nuee-proto = { workspace = true }
 nuee-net = { workspace = true }
-age = { workspace = true }
+pqbox = { workspace = true }
 tar = { workspace = true }
-blake3 = { workspace = true }
 bytes = { workspace = true }
 rand = { workspace = true, features = ["std", "std_rng"] }
 serde_json = { workspace = true }

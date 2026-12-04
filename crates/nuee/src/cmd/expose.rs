@@ -28,7 +28,7 @@ fn ask(peer: EndpointId) -> bool {
     let question = format!(
         "client {} ({}) wants to connect. Allow? [y/N] ",
         peer.fmt_short(),
-        fingerprint_string(&peer)
+        fingerprint_string(peer.as_bytes())
     );
     let mut err = std::io::stderr().lock();
     if write!(err, "{question}")
@@ -89,7 +89,8 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         .map_err(|e| fail(exit::NETWORK, e.to_string()))?;
     let router = cfg.spawn(&net);
     let url = Link::Service(link).to_url(&ctx.global.web_base);
-    ctx.ui.show_link("service", &url, Some(&net.id()), None)?;
+    ctx.ui
+        .show_link("service", &url, Some(net.id().as_bytes()), None)?;
     ctx.ui.emit(
         "serving",
         json!({ "port": args.port, "http": !args.no_http }),
@@ -123,7 +124,7 @@ fn log(ctx: &Ctx, ev: &ExposeEvent) {
             ctx.ui.note(&format!(
                 "tunnel opened by {} ({})",
                 peer.fmt_short(),
-                fingerprint_string(peer)
+                fingerprint_string(peer.as_bytes())
             ));
         }
         ExposeEvent::TunnelClosed {

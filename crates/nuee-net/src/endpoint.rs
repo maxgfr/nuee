@@ -7,7 +7,7 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::RouterBuilder;
 use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, TransportAddr};
-use nuee_proto::{EndpointId, SecretKey};
+use nuee_proto::{EndpointId, KeyId, NodeKey, SecretKey};
 
 /// Default time allowed to reach the home relay.
 pub const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -78,6 +78,8 @@ pub enum NetError {
 #[derive(Debug, Clone)]
 pub struct Net {
     endpoint: Endpoint,
+    /// The endpoint identity with its derived `pqbox-max` signing key.
+    node: NodeKey,
     lookup: MemoryLookup,
     relay: RelayChoice,
 }
@@ -91,6 +93,7 @@ impl Net {
             RelayChoice::Custom(urls) => RelayMode::custom(urls.iter().cloned()),
             RelayChoice::Disabled => RelayMode::Disabled,
         };
+        let node = NodeKey::new(cfg.secret.clone());
         let builder = Endpoint::builder(presets::Minimal)
             .secret_key(cfg.secret)
             .relay_mode(mode)
@@ -103,6 +106,7 @@ impl Net {
             .map_err(|e| NetError::Bind(Box::new(e)))?;
         Ok(Net {
             endpoint,
+            node,
             lookup,
             relay: cfg.relay,
         })
@@ -121,6 +125,17 @@ impl Net {
     /// This endpoint's identity.
     pub fn id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    /// This endpoint's identity and `pqbox-max` signing key, which signs its manifests and
+    /// results.
+    pub fn node_key(&self) -> &NodeKey {
+        &self.node
+    }
+
+    /// Fingerprint of this endpoint's signing key, as links and rosters name it.
+    pub fn key_id(&self) -> KeyId {
+        self.node.key_id()
     }
 
     /// The relay this endpoint is reachable through, once known.

@@ -5,7 +5,7 @@ use nuee_core::{Lease, Worker, WorkerAction, WorkerConfig, WorkerEvent};
 use nuee_proto::limits::MAX_JOBS;
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, FailKind, Hash, LocalLimits,
-    Manifest, Msg, Payload, SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    Manifest, Msg, NodeKey, Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
 
 fn caps() -> Caps {
@@ -25,7 +25,7 @@ fn caps() -> Caps {
     }
 }
 
-fn job(coordinator: &SecretKey, job: u32) -> Msg {
+fn job(coordinator: &NodeKey, job: u32) -> Msg {
     let m = Manifest {
         version: nuee_proto::PROTO_VERSION,
         job,
@@ -72,14 +72,15 @@ fn added(actions: &[WorkerAction]) -> Option<u32> {
 
 #[test]
 fn the_oldest_job_is_evicted_and_its_leases_refused() {
-    let ckey = SecretKey::from_bytes(&[3; 32]);
+    let ckey = NodeKey::from_bytes(&[3; 32]);
     let mut w = Worker::new(
         WorkerConfig {
             caps: caps(),
             limits: LocalLimits::default(),
         },
         ckey.public(),
-        Box::new(SecretKey::from_bytes(&[4; 32])),
+        ckey.key_id(),
+        Box::new(NodeKey::from_bytes(&[4; 32])),
     );
     let total = u32::try_from(MAX_JOBS).expect("fits") + 1;
     for j in 0..total {

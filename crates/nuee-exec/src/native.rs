@@ -1250,7 +1250,7 @@ fn repo_dir_name(repo: &str) -> String {
         .take(64)
         .collect();
     name.push('-');
-    name.push_str(&blake3::hash(repo.as_bytes()).to_hex()[..16]);
+    name.push_str(&repo_hash(repo)[..16]);
     name
 }
 
@@ -1424,10 +1424,12 @@ fn lock_until(path: &Path, until: Instant) -> Result<File, ExecError> {
 /// returns the cache repo.
 /// Where this repository's objects are kept on this machine.
 fn repo_cache(policy: &ExecPolicy, repo: &str) -> PathBuf {
-    policy
-        .cache_dir
-        .join("repos")
-        .join(blake3::hash(repo.as_bytes()).to_hex().as_str())
+    policy.cache_dir.join("repos").join(repo_hash(repo))
+}
+
+/// BLAKE3 of a repository URL, as lowercase hex (through pqbox).
+fn repo_hash(repo: &str) -> String {
+    nuee_proto::Hash::of(repo.as_bytes()).to_string()
 }
 
 fn checkout(

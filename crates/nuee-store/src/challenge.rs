@@ -26,17 +26,18 @@ pub fn chunk_count(size: u64) -> u64 {
 /// The chunk indices sampled for `nonce`: up to `k` pseudo-random chunks plus the last one,
 /// sorted and without duplicates. Deterministic in the nonce: a fresh nonce per challenge
 /// keeps the holder from knowing in advance which chunks it must keep.
+///
+/// The words come from HKDF-SHA-256 (pqbox) keyed by the nonce, with the info
+/// `"nuee/v1/challenge" || size LE`; `k` is capped so that the output fits one HKDF expansion.
 pub fn sample(nonce: &[u8; 32], size: u64, k: usize) -> Vec<u64> {
     let chunks = chunk_count(size);
+    let k = k.min(pqbox::kdf::HKDF_MAX_LEN / 8);
     let mut out = Vec::with_capacity(k + 1);
-    let mut hasher = blake3::Hasher::new_keyed(nonce);
-    hasher.update(b"nuee/challenge/0");
-    hasher.update(&size.to_le_bytes());
-    let mut xof = hasher.finalize_xof();
-    for _ in 0..k {
-        let mut word = [0u8; 8];
-        xof.fill(&mut word);
-        out.push(u64::from_le_bytes(word) % chunks);
+    let info = [&b"nuee/v1/challenge"[..], &size.to_le_bytes()].concat();
+    let words = pqbox::kdf::hkdf_sha256(nonce, &[], &info, k * 8)
+        .unwrap_or_else(|e| unreachable!("the HKDF output is capped: {e}"));
+    for word in words.as_chunks::<8>().0 {
+        out.push(u64::from_le_bytes(*word) % chunks);
     }
     out.push(chunks - 1);
     out.sort_unstable();

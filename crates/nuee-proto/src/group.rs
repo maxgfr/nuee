@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::PROTO_VERSION;
 use crate::bounded::{BoundedBytes, BoundedString, BoundedVec};
-use crate::id::{DOMAIN_ROSTER, EndpointId, Signature, Signer, verify_domain};
+use crate::id::{DOMAIN_ROSTER, EndpointId, KeyId, Signature, SigningKey, VerifyKey};
 use crate::limits::{MAX_PEERS, MAX_ROSTER};
 use crate::msg::{ProtoError, decode_with_limit, encode_with_limit};
 
@@ -17,6 +17,8 @@ use crate::msg::{ProtoError, decode_with_limit, encode_with_limit};
 pub struct Member {
     /// Identity of the machine.
     pub id: EndpointId,
+    /// Fingerprint of the machine's signing key, which signs its delegations.
+    pub key: KeyId,
     /// Name shown to the group.
     pub name: BoundedString<64>,
     /// Takes tasks.
@@ -32,8 +34,8 @@ pub struct Member {
 pub struct Roster {
     /// Protocol version.
     pub version: u16,
-    /// Key of the group.
-    pub group: EndpointId,
+    /// Fingerprint of the group's signing key.
+    pub group: KeyId,
     /// Name shown to the group.
     pub name: BoundedString<64>,
     /// Grows with every change, so that an old roster cannot bring a removed member back.
@@ -47,7 +49,9 @@ pub struct Roster {
 pub struct SignedRoster {
     /// `postcard(Roster)`.
     pub bytes: BoundedBytes<MAX_ROSTER>,
-    /// Signature over `DOMAIN_ROSTER || bytes`.
+    /// The group's `pqbox-max` verification key.
+    pub key: VerifyKey,
+    /// `pqbox-max` composite signature over `DOMAIN_ROSTER || bytes`.
     pub sig: Signature,
 }
 
@@ -57,7 +61,7 @@ pub enum RosterError {
     /// Encoding or decoding failed.
     #[error(transparent)]
     Proto(#[from] ProtoError),
-    /// The signature does not match the group key.
+    /// The signature does not match the group key, or the key is not the group's.
     #[error("bad roster signature")]
     BadSignature,
     /// The roster describes another group.
@@ -94,7 +98,7 @@ impl Roster {
     }
 
     /// Encodes and signs the roster with the group key.
-    pub fn sign(&self, group_key: &dyn Signer) -> Result<SignedRoster, RosterError> {
+    pub fn sign(&self, group_key: &SigningKey) -> Result<SignedRoster, RosterError> {
         if group_key.id() != self.group {
             return Err(RosterError::WrongGroup);
         }
@@ -103,7 +107,11 @@ impl Roster {
         let sig = group_key.sign(DOMAIN_ROSTER, &raw);
         let bytes =
             BoundedBytes::try_from(raw).map_err(|_| RosterError::Invalid("roster too large"))?;
-        Ok(SignedRoster { bytes, sig })
+        Ok(SignedRoster {
+            bytes,
+            key: group_key.verify_key(),
+            sig,
+        })
     }
 
     /// The member with this identity.
@@ -130,8 +138,8 @@ impl Roster {
 
 impl SignedRoster {
     /// Verifies the signature of `group`, decodes and checks the roster.
-    pub fn open(&self, group: &EndpointId) -> Result<Roster, RosterError> {
-        if !verify_domain(group, DOMAIN_ROSTER, &self.bytes, &self.sig) {
+    pub fn open(&self, group: &KeyId) -> Result<Roster, RosterError> {
+        if self.key.id() != *group || !self.key.verify(DOMAIN_ROSTER, &self.bytes, &self.sig) {
             return Err(RosterError::BadSignature);
         }
         let roster: Roster = decode_with_limit(&self.bytes, MAX_ROSTER)?;

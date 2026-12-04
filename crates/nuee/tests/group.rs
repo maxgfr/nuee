@@ -50,12 +50,22 @@ impl Node {
         c
     }
 
-    fn id(&self) -> String {
+    /// A field of the `id` event of `nuee id`: `id` (endpoint id) or `machine`.
+    fn identity(&self, field: &str) -> String {
         let out = self.cmd().args(["--json", "id"]).output().expect("nuee id");
         assert!(out.status.success(), "nuee id failed");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let ev = events(text.lines().map(str::to_owned)).remove(0);
-        ev["id"].as_str().expect("id").to_owned()
+        ev[field].as_str().expect("id").to_owned()
+    }
+
+    fn id(&self) -> String {
+        self.identity("id")
+    }
+
+    /// The machine id `nuee group invite` takes: endpoint id and signing key.
+    fn machine(&self) -> String {
+        self.identity("machine")
     }
 }
 
@@ -212,7 +222,7 @@ fn shards_run_on_the_group_and_failures_are_results() {
         .expect("link")
         .to_owned();
     let mut invite = lead.with_relay(&relay);
-    invite.args(["group", "invite", &link, &worker.id(), "--name", "w"]);
+    invite.args(["group", "invite", &link, &worker.machine(), "--name", "w"]);
     let (status, out) = finish(invite);
     assert!(status.success(), "group invite failed: {out:?}");
 
@@ -296,7 +306,15 @@ fn a_keeper_takes_over_when_the_coordinator_dies() {
         .expect("link")
         .to_owned();
     let mut invite = a.with_relay(&relay);
-    invite.args(["group", "invite", &link, &b.id(), "--name", "b", "--keeper"]);
+    invite.args([
+        "group",
+        "invite",
+        &link,
+        &b.machine(),
+        "--name",
+        "b",
+        "--keeper",
+    ]);
     let (status, out) = finish(invite);
     assert!(status.success(), "invite failed: {out:?}");
     link = named(&out, "link")["link"]
@@ -304,7 +322,7 @@ fn a_keeper_takes_over_when_the_coordinator_dies() {
         .expect("link")
         .to_owned();
     let mut invite = a.with_relay(&relay);
-    invite.args(["group", "invite", &link, &c.id(), "--name", "c"]);
+    invite.args(["group", "invite", &link, &c.machine(), "--name", "c"]);
     assert!(finish(invite).0.success(), "invite failed");
 
     let up = |node: &Node| {
@@ -360,7 +378,15 @@ fn the_drive_survives_the_loss_of_its_coordinator() {
         .expect("link")
         .to_owned();
     let mut invite = a.with_relay(&relay);
-    invite.args(["group", "invite", &link, &b.id(), "--name", "b", "--keeper"]);
+    invite.args([
+        "group",
+        "invite",
+        &link,
+        &b.machine(),
+        "--name",
+        "b",
+        "--keeper",
+    ]);
     let (status, out) = finish(invite);
     assert!(status.success(), "invite failed: {out:?}");
     link = named(&out, "link")["link"]
@@ -368,7 +394,7 @@ fn the_drive_survives_the_loss_of_its_coordinator() {
         .expect("link")
         .to_owned();
     let mut invite = a.with_relay(&relay);
-    invite.args(["group", "invite", &link, &c.id(), "--name", "c"]);
+    invite.args(["group", "invite", &link, &c.machine(), "--name", "c"]);
     assert!(finish(invite).0.success(), "invite failed");
 
     let up = |node: &Node| {
@@ -483,7 +509,7 @@ fn a_ci_key_builds_and_brings_the_output_back() {
         .expect("link")
         .to_owned();
     let mut invite = lead.with_relay(&relay);
-    invite.args(["group", "invite", &link, &worker.id(), "--name", "w"]);
+    invite.args(["group", "invite", &link, &worker.machine(), "--name", "w"]);
     assert!(finish(invite).0.success(), "group invite failed");
     let mut key = lead.with_relay(&relay);
     key.args(["group", "ci-key", &link, "--name", "github"]);
@@ -558,7 +584,7 @@ fn a_group_changes_coordinator_and_keeps_strangers_out() {
     let link = created["link"].as_str().expect("link").to_owned();
     assert!(link.contains("#/G/"), "{link}");
 
-    let b_id = b.id();
+    let b_id = b.machine();
     let mut invite = a.with_relay(&relay);
     invite.args(["group", "invite", &link, &b_id, "--name", "bee", "--keeper"]);
     let (status, out) = finish(invite);

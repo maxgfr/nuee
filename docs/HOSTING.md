@@ -75,7 +75,7 @@ got/public/index.html
 ✓ verified (BLAKE3)
 ```
 
-The folder (it must contain an `index.html`) is archived and age-encrypted like a file share
+The folder (it must contain an `index.html`) is archived and encrypted with pqbox like a file share
 (see [STORAGE.md](STORAGE.md)); the link carries the key.
 
 ### The isolated preview

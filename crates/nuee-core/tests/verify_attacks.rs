@@ -4,15 +4,15 @@
 use nuee_core::{Action, Coordinator, CoordinatorConfig, Event, JobSpec, Outcome};
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, EndpointId, FailKind, Hash, Lease,
-    Manifest, Msg, Payload, SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    Manifest, Msg, NodeKey, Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
 
-fn key(n: u8) -> SecretKey {
-    SecretKey::from_bytes(&[n; 32])
+fn key(n: u8) -> NodeKey {
+    NodeKey::from_bytes(&[n; 32])
 }
 
 fn truth(input: &[u8]) -> Vec<u8> {
-    blake3::hash(input).as_bytes().to_vec()
+    nuee_proto::Hash::of(input).0.to_vec()
 }
 
 fn input(task: u32) -> Vec<u8> {
@@ -157,8 +157,8 @@ fn full_mode_colluding_pair_is_recomputed_and_banned() {
     let mut c = coordinator(0, 1);
     submit(&mut c, VerifyMode::Full, 1000, 0, 1);
     let (a, b) = (key(1).public(), key(2).public());
-    c.admitted(0, a, caps());
-    c.admitted(0, b, caps());
+    c.admitted(0, a, caps(), key(1).verify_key());
+    c.admitted(0, b, caps(), key(2).verify_key());
     let la = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
     let lb = leases(&c.handle(1, b, Msg::Want { slots: 1 }), b);
     let (la, lb) = (la.first().expect("lease a"), lb.first().expect("lease b"));
@@ -193,7 +193,7 @@ fn full_mode_issues_canaries() {
     let known = run.task;
     c.local_done(1, run.lease, Outcome::Ok(truth(&bytes(&run.input))));
     let a = key(1).public();
-    c.admitted(2, a, caps());
+    c.admitted(2, a, caps(), key(1).verify_key());
     let got = leases(&c.handle(3, a, Msg::Want { slots: 1 }), a);
     let l = got.first().expect("a lease");
     assert_eq!(l.task, known, "a canary of the known answer");
@@ -207,7 +207,7 @@ fn fresh_tasks_go_out_in_a_random_order() {
     let mut c = coordinator(0, 0);
     submit(&mut c, VerifyMode::None, 0, 0, 64);
     let a = key(1).public();
-    c.admitted(0, a, caps());
+    c.admitted(0, a, caps(), key(1).verify_key());
     let got: Vec<u32> = leases(&c.handle(1, a, Msg::Want { slots: 32 }), a)
         .iter()
         .map(|l| l.task)
@@ -228,7 +228,7 @@ fn failing_identities_leave_the_task_to_the_coordinator() {
     let mut out = Vec::new();
     for n in 1..=3u8 {
         let p = key(n).public();
-        c.admitted(0, p, caps());
+        c.admitted(0, p, caps(), key(n).verify_key());
         let got = leases(&c.handle(1, p, Msg::Want { slots: 1 }), p);
         let l = got.first().expect("a lease");
         out.extend(c.handle(2, p, fail(l.lease)));
@@ -247,7 +247,7 @@ fn one_peer_failing_repeatedly_counts_once() {
     let mut c = coordinator(0, 0);
     submit(&mut c, VerifyMode::None, 0, 0, 1);
     let a = key(1).public();
-    c.admitted(0, a, caps());
+    c.admitted(0, a, caps(), key(1).verify_key());
     let mut out = Vec::new();
     let mut got = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
     for now in 2..5u64 {
@@ -259,7 +259,7 @@ fn one_peer_failing_repeatedly_counts_once() {
     }
     assert!(!task_failed(&out), "three failures of one identity");
     let b = key(2).public();
-    c.admitted(10, b, caps());
+    c.admitted(10, b, caps(), key(2).verify_key());
     let got = leases(&c.handle(11, b, Msg::Want { slots: 1 }), b);
     let l = got.first().expect("an honest peer gets it");
     let out = c.handle(12, b, result(2, l.lease, truth(&bytes(&l.input))));
@@ -272,7 +272,7 @@ fn failed_checks_never_settle_an_unchecked_output() {
     let mut c = coordinator(0, 0);
     submit(&mut c, VerifyMode::Sample, 1000, 0, 1);
     let a = key(1).public();
-    c.admitted(0, a, caps());
+    c.admitted(0, a, caps(), key(1).verify_key());
     let got = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
     let l = got.first().expect("a lease");
     let truth_out = truth(&bytes(&l.input));
@@ -280,14 +280,14 @@ fn failed_checks_never_settle_an_unchecked_output() {
     let mut out = Vec::new();
     for n in 2..=4u8 {
         let p = key(n).public();
-        out.extend(c.admitted(3, p, caps()));
+        out.extend(c.admitted(3, p, caps(), key(n).verify_key()));
         let got = leases(&c.handle(4, p, Msg::Want { slots: 1 }), p);
         let l = got.first().expect("a checking lease");
         out.extend(c.handle(5, p, fail(l.lease)));
     }
     assert!(!job_done(&out), "settled unchecked after failed checks");
     let e = key(5).public();
-    c.admitted(6, e, caps());
+    c.admitted(6, e, caps(), key(5).verify_key());
     let got = leases(&c.handle(7, e, Msg::Want { slots: 1 }), e);
     let l = got.first().expect("a fresh checker gets it");
     let out = c.handle(8, e, result(5, l.lease, truth_out));
@@ -305,8 +305,8 @@ fn a_peer_failing_most_tasks_stops_getting_the_job() {
     submit(&mut c, VerifyMode::None, 0, 0, 20);
     let a = key(1).public();
     let b = key(2).public();
-    c.admitted(0, a, caps());
-    c.admitted(0, b, caps());
+    c.admitted(0, a, caps(), key(1).verify_key());
+    c.admitted(0, b, caps(), key(2).verify_key());
     let mut failed = 0;
     let mut got = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
     for now in 2..30u64 {

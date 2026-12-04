@@ -13,7 +13,7 @@ use nuee_exec::{RunLimits, RunnerConfig, WasmRunner};
 use nuee_proto::limits::MAX_WASM_MEMORY;
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, FileLink, Hash, JobLink, Link,
-    LocalLimits, Manifest, Msg, PROOF_HELLO, PROTO_VERSION, Payload, PinLink, Provider, SecretKey,
+    LocalLimits, Manifest, Msg, NodeKey, PROOF_HELLO, PROTO_VERSION, Payload, PinLink, Provider,
     TaskKind, VerifyMode, VerifyPolicy,
 };
 use serde_json::json;
@@ -129,10 +129,11 @@ pub fn demo_modules_check(runner: &WasmRunner) -> anyhow::Result<String> {
     Ok(detail)
 }
 
-fn links_check(key: &SecretKey) -> anyhow::Result<String> {
+fn links_check(key: &NodeKey) -> anyhow::Result<String> {
     let id = key.public();
     let job = Link::Job(JobLink {
         coordinator: id,
+        key: nuee_proto::Signer::key_id(key),
         relay: BoundedString::try_from("https://relay.example.org./")
             .map_err(|_| anyhow::anyhow!("relay"))?,
         secret: nuee_proto::new_secret16()?,
@@ -165,7 +166,7 @@ fn links_check(key: &SecretKey) -> anyhow::Result<String> {
     Ok("job, file and pin links round-trip".into())
 }
 
-fn manifest(key: &SecretKey, module: Hash, size: u32, tasks: u32, mode: VerifyMode) -> Manifest {
+fn manifest(key: &NodeKey, module: Hash, size: u32, tasks: u32, mode: VerifyMode) -> Manifest {
     Manifest {
         version: PROTO_VERSION,
         job: 0,
@@ -189,17 +190,24 @@ fn manifest(key: &SecretKey, module: Hash, size: u32, tasks: u32, mode: VerifyMo
     }
 }
 
-fn manifest_check(key: &SecretKey) -> anyhow::Result<String> {
+fn manifest_check(key: &NodeKey) -> anyhow::Result<String> {
     let m = manifest(key, Hash::of(b"m"), 1, 1, VerifyMode::Full);
     let signed = m.sign(key)?;
+    let kid = nuee_proto::Signer::key_id(key);
     anyhow::ensure!(
-        signed.open(&key.public())? == m,
+        signed.open(&key.public(), &kid)? == m,
         "manifest does not round-trip"
     );
-    let other = config::fresh_key()?;
+    let other = NodeKey::new(config::fresh_key()?);
     anyhow::ensure!(
-        signed.open(&other.public()).is_err(),
+        signed.open(&other.public(), &kid).is_err(),
         "a manifest opened under the wrong coordinator"
+    );
+    anyhow::ensure!(
+        signed
+            .open(&key.public(), &nuee_proto::Signer::key_id(&other))
+            .is_err(),
+        "a manifest opened under another signing key"
     );
     let mut tampered = signed.clone();
     let mut bytes = tampered.bytes.to_vec();
@@ -208,7 +216,7 @@ fn manifest_check(key: &SecretKey) -> anyhow::Result<String> {
     }
     tampered.bytes = BoundedBytes::try_from(bytes).map_err(|_| anyhow::anyhow!("bytes"))?;
     anyhow::ensure!(
-        tampered.open(&key.public()).is_err(),
+        tampered.open(&key.public(), &kid).is_err(),
         "a tampered manifest was accepted"
     );
 
@@ -227,7 +235,7 @@ fn manifest_check(key: &SecretKey) -> anyhow::Result<String> {
     Ok("manifest signatures and admission proofs hold".into())
 }
 
-fn age_check() -> anyhow::Result<String> {
+fn encryption_check() -> anyhow::Result<String> {
     let plain = b"nuee selftest: encrypted shares".repeat(100);
     let (cipher, key) = nuee_store::encrypt_bytes(&plain)?;
     anyhow::ensure!(
@@ -243,13 +251,19 @@ fn age_check() -> anyhow::Result<String> {
         nuee_store::decrypt_bytes(&bad, &key).is_err(),
         "tampered ciphertext was accepted"
     );
-    Ok("age encryption round-trips and detects tampering".into())
+    let other = nuee_store::FileKey::generate()?;
+    anyhow::ensure!(
+        nuee_store::decrypt_bytes(&cipher, &other).is_err(),
+        "a ciphertext opened under another key"
+    );
+    Ok("pqbox-max encryption round-trips and refuses tampering and a wrong key".into())
 }
 
 /// One coordinator and one worker exchange messages in memory and finish a small job.
 fn swarm_check(runner: &WasmRunner) -> anyhow::Result<String> {
-    let ckey = config::fresh_key()?;
-    let wkey = config::fresh_key()?;
+    let ckey = NodeKey::new(config::fresh_key()?);
+    let wkey = NodeKey::new(config::fresh_key()?);
+    let wverify = nuee_proto::Signer::verify_key(&wkey);
     let wid = wkey.public();
     let info = runner
         .prepare(GOLDEN_MANDELBROT)
@@ -299,6 +313,7 @@ fn swarm_check(runner: &WasmRunner) -> anyhow::Result<String> {
             limits: LocalLimits::default(),
         },
         ckey.public(),
+        nuee_proto::Signer::key_id(&ckey),
         Box::new(wkey),
     );
     let job = coord.submit(0, spec)?;
@@ -326,7 +341,7 @@ fn swarm_check(runner: &WasmRunner) -> anyhow::Result<String> {
     };
     let first = coord.drain();
     apply(first, &mut inbox, &mut done);
-    let welcome = coord.admitted(now, wid, caps);
+    let welcome = coord.admitted(now, wid, caps, wverify);
     apply(welcome, &mut inbox, &mut done);
 
     let mut steps = 0;
@@ -393,7 +408,7 @@ pub async fn run(_args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let results = tokio::task::spawn_blocking(|| {
         let runner = WasmRunner::new(RunnerConfig::default())
             .map_err(|e| anyhow::anyhow!("WASM engine: {e}"));
-        let key = config::fresh_key();
+        let key = config::fresh_key().map(NodeKey::new);
         let mut out: Vec<(&str, anyhow::Result<String>)> = Vec::new();
         match (&runner, &key) {
             (Ok(r), Ok(k)) => {
@@ -401,7 +416,7 @@ pub async fn run(_args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 out.push(("demo modules", demo_modules_check(r)));
                 out.push(("links", links_check(k)));
                 out.push(("manifest", manifest_check(k)));
-                out.push(("encryption", age_check()));
+                out.push(("encryption", encryption_check()));
                 out.push(("swarm", swarm_check(r)));
             }
             (Err(e), _) => out.push(("wasm engine", Err(anyhow::anyhow!("{e:#}")))),

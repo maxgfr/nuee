@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use nuee_core::{Action, Coordinator, CoordinatorConfig, Event, JobSpec};
 use nuee_proto::{
     BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, EndpointId, Hash, Manifest, Msg,
-    Payload, SecretKey, TaskKind, VerifyMode, VerifyPolicy,
+    NodeKey, Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
 
 const TASKS: u32 = 4;
@@ -65,7 +65,7 @@ fn caps() -> Caps {
 fn work(
     c: &mut Coordinator,
     now: u64,
-    key: &SecretKey,
+    key: &NodeKey,
     answer: &[u8],
     seen: &mut Vec<Action>,
 ) -> Option<u32> {
@@ -110,15 +110,15 @@ fn peer_agreement_never_serves_as_a_canary_nor_bans() {
             verify_slots: 0,
             ..CoordinatorConfig::default()
         },
-        Box::new(SecretKey::from_bytes(&[3; 32])),
+        Box::new(NodeKey::from_bytes(&[3; 32])),
     );
     c.submit(0, spec(&c)).expect("submit");
     c.drain();
-    let a = SecretKey::from_bytes(&[4; 32]);
-    let b = SecretKey::from_bytes(&[5; 32]);
-    let honest = SecretKey::from_bytes(&[6; 32]);
+    let a = NodeKey::from_bytes(&[4; 32]);
+    let b = NodeKey::from_bytes(&[5; 32]);
+    let honest = NodeKey::from_bytes(&[6; 32]);
     for k in [&a, &b, &honest] {
-        c.admitted(0, k.public(), caps());
+        c.admitted(0, k.public(), caps(), k.verify_key());
     }
 
     // Two Sybil peers agree on the same wrong answer, so some tasks become verified.

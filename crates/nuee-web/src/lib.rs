@@ -140,8 +140,8 @@ pub fn parse_id(s: &str) -> Result<EndpointId, WebError> {
         .map_err(|e| WebError::invalid(format!("invalid endpoint id {s:?}: {e}")))
 }
 
-/// The six emoji of an endpoint id.
-pub fn fingerprint_of(id: &EndpointId) -> Vec<String> {
+/// The six emoji of an endpoint id or a group's signing key id.
+pub fn fingerprint_of(id: &[u8; 32]) -> Vec<String> {
     nuee_proto::fingerprint(id)
         .iter()
         .map(|s| (*s).to_owned())
@@ -169,8 +169,10 @@ pub fn validate(bytes: &[u8]) -> Result<ModuleInfo, WebError> {
 pub struct LinkInfo {
     /// `job`, `file`, `service`, `site`, `group` or `name`.
     pub kind: &'static str,
-    /// Coordinator, host, or first provider.
+    /// Coordinator, host, or first provider (first listed keeper for groups and names).
     pub peer: EndpointId,
+    /// What the emoji fingerprint is derived from: the peer, or the group's signing key id.
+    pub named: [u8; 32],
     /// Relay URL of that peer, empty when none.
     pub relay: String,
     /// Ciphertext hash (files and sites).
@@ -187,6 +189,7 @@ pub fn link_info(input: &str) -> Result<LinkInfo, WebError> {
         Link::Job(l) => LinkInfo {
             kind: "job",
             peer: l.coordinator,
+            named: *l.coordinator.as_bytes(),
             relay: l.relay.as_str().to_owned(),
             hash: None,
             size: None,
@@ -195,6 +198,7 @@ pub fn link_info(input: &str) -> Result<LinkInfo, WebError> {
         Link::Service(l) => LinkInfo {
             kind: "service",
             peer: l.host,
+            named: *l.host.as_bytes(),
             relay: l.relay.as_str().to_owned(),
             hash: None,
             size: None,
@@ -204,7 +208,8 @@ pub fn link_info(input: &str) -> Result<LinkInfo, WebError> {
         Link::Site(l) => file_info("site", &l)?,
         Link::Group(l) => LinkInfo {
             kind: "group",
-            peer: l.group,
+            peer: first_listed(&l.bootstrap)?,
+            named: *l.group.as_bytes(),
             relay: l
                 .bootstrap
                 .first()
@@ -217,7 +222,8 @@ pub fn link_info(input: &str) -> Result<LinkInfo, WebError> {
         },
         Link::Name(l) => LinkInfo {
             kind: "name",
-            peer: l.group,
+            peer: first_listed(&l.keepers)?,
+            named: *l.group.as_bytes(),
             relay: l
                 .keepers
                 .first()
@@ -232,6 +238,13 @@ pub fn link_info(input: &str) -> Result<LinkInfo, WebError> {
     Ok(info)
 }
 
+fn first_listed(machines: &[nuee_proto::Provider]) -> Result<EndpointId, WebError> {
+    machines
+        .first()
+        .map(|p| p.id)
+        .ok_or_else(|| WebError::new(code::LINK_CORRUPT, "the link lists no machine"))
+}
+
 fn file_info(kind: &'static str, l: &nuee_proto::FileLink) -> Result<LinkInfo, WebError> {
     let first = l
         .providers
@@ -241,6 +254,7 @@ fn file_info(kind: &'static str, l: &nuee_proto::FileLink) -> Result<LinkInfo, W
     Ok(LinkInfo {
         kind,
         peer: first.id,
+        named: *first.id.as_bytes(),
         relay: first
             .relay
             .as_ref()
@@ -356,7 +370,7 @@ mod tests {
     use super::*;
     use nuee_proto::{BoundedString, JobLink, SecretKey};
 
-    const SMOKE_LINK: &str = "https://maxgfr.github.io/nuee/#/J/AHVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCYGTIOR2HA4Z2F4XXEZLMMF4S4ZLYMFWXA3DFFZXXEZZPAEBAGBAFAYDQQCIKBMGA2DQPCBWAC4TW";
+    const SMOKE_LINK: &str = "https://maxgfr.github.io/nuee/#/J/ALVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCY7TOCE2CPT2Z4TEQMJKXF7IC3ZA5GTEILKJG3MRG3SHIT5P3L52RDJUHI5DQOM5C6L3SMVWGC6JOMV4GC3LQNRSS433SM4XQCAQDAQCQMBYIBEFAWDANBYHRARJCGGPA";
 
     const SMOKE_PEER: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
 
@@ -368,8 +382,12 @@ mod tests {
         let coordinator = SecretKey::from_bytes(&[7u8; 32]).public();
         let relay = BoundedString::try_from("https://relay.example.org/").expect("relay");
         let secret: [u8; 16] = std::array::from_fn(|i| u8::try_from(i).expect("small") + 1);
+        let key = nuee_proto::Signer::key_id(&nuee_proto::NodeKey::new(SecretKey::from_bytes(
+            &[7u8; 32],
+        )));
         Link::Job(JobLink {
             coordinator,
+            key,
             relay,
             secret,
         })

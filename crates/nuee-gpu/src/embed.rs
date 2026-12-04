@@ -291,7 +291,6 @@ mod native {
     use candle_nn::VarBuilder;
     use candle_transformers::models::bert::{BertModel, Config};
     use nuee_proto::FailKind;
-    use sha2::{Digest, Sha256};
     use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
     use super::{BATCH, DIM, MAX_TOKENS, decode_input, encode_output};
@@ -388,7 +387,7 @@ mod native {
 
     /// SHA-256 as lowercase hex.
     pub fn sha256_hex(bytes: &[u8]) -> String {
-        Sha256::digest(bytes)
+        pqbox::hash::sha256(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()

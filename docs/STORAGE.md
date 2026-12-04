@@ -21,9 +21,13 @@ downloads/report.pdf
 ```
 
 Several paths become one tar archive, which is then encrypted with
-[age](https://age-encryption.org) (X25519) before it leaves the machine, so file names do not
-leak either. The link carries the providers (up to 4), the BLAKE3 hash and size of the
-ciphertext, a 16-byte access secret, and the age key. Anyone holding the link can download and
+[pqbox](https://github.com/maxgfr/pqbox) before it leaves the machine, so file names do not leak
+either. The archive is sealed with pqbox's default suite `pqbox-max`: a hybrid ML-KEM-1024 +
+ECDH P-384 key encapsulation (HKDF-SHA-256) wraps a fresh file key, and the content is
+XChaCha20-Poly1305 in authenticated 64 KiB chunks (wire details in
+[PROTOCOL.md](PROTOCOL.md), section 7). The link carries the providers (up to 4), the BLAKE3 hash
+and size of the ciphertext, a 16-byte access secret, and a 32-byte seed from which the
+decryption key is derived. Anyone holding the link can download and
 decrypt; treat it like a password, and pass it on stdin (`-`) to keep it out of shell history.
 
 `nuee get` refuses to overwrite files without `--force` and refuses archive entries that would
@@ -170,10 +174,10 @@ places 4+2 on six members). This was run with 6 members and the sharer stopped.
 
 ## Security notes
 
-- Everything stored or relayed by others is age ciphertext. Pinners, store members, relays
+- Everything stored or relayed by others is pqbox ciphertext (`pqbox-max`). Pinners, store members, relays
   and the coordinator never get the key; only holders of the `F` link can decrypt.
-- Blobs are served only to peers that proved the access secret of that blob or set (HMAC over
-  both identities, constant-time comparison). Wrong proofs are throttled. iroh-blobs push is
+- Blobs are served only to peers that proved the access secret of that blob or set (pqbox
+  HMAC-SHA-256 over both identities, constant-time comparison). Wrong proofs are throttled. iroh-blobs push is
   disabled, so nobody can write into a member's store.
 - Integrity: every byte is checked against BLAKE3 while it streams (bao), before decryption.
   A mismatch ends `nuee get` with exit code 6.

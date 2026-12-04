@@ -27,10 +27,12 @@ fn file_link() -> FileLink {
 }
 
 fn all_links() -> Vec<Link> {
-    let id = SecretKey::from_bytes(&[3; 32]).public();
+    let node = NodeKey::from_bytes(&[3; 32]);
+    let id = node.public();
     vec![
         Link::Job(JobLink {
             coordinator: id,
+            key: node.key_id(),
             relay: bs("https://relay.example/"),
             secret: [1; 16],
         }),
@@ -88,19 +90,24 @@ fn unknown_version_is_reported() {
     let mut bytes = data_encoding::BASE32_NOPAD
         .decode(payload.as_bytes())
         .unwrap();
-    bytes[0] = 2;
-    let n = bytes.len() - 4;
-    let sum = blake3::hash(&bytes[..n]);
-    bytes[n..].copy_from_slice(&sum.as_bytes()[..4]);
-    let forged = format!("J/{}", data_encoding::BASE32_NOPAD.encode(&bytes));
-    assert_eq!(Link::parse(&forged), Err(LinkError::UnsupportedVersion(2)));
+    for version in [1, 3] {
+        bytes[0] = version;
+        let n = bytes.len() - 4;
+        let sum = Hash::of(&bytes[..n]);
+        bytes[n..].copy_from_slice(&sum.0[..4]);
+        let forged = format!("J/{}", data_encoding::BASE32_NOPAD.encode(&bytes));
+        assert_eq!(
+            Link::parse(&forged),
+            Err(LinkError::UnsupportedVersion(version))
+        );
+    }
 }
 
 #[test]
 fn checksum_valid_garbage_is_corrupt() {
-    let mut bytes = vec![1u8, 0xff, 0xff];
-    let sum = blake3::hash(&bytes);
-    bytes.extend_from_slice(&sum.as_bytes()[..4]);
+    let mut bytes = vec![link::LINK_VERSION, 0xff, 0xff];
+    let sum = Hash::of(&bytes);
+    bytes.extend_from_slice(&sum.0[..4]);
     let s = format!("F/{}", data_encoding::BASE32_NOPAD.encode(&bytes));
     assert_eq!(Link::parse(&s), Err(LinkError::Corrupt));
 }

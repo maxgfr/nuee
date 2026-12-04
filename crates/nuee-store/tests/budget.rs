@@ -163,6 +163,7 @@ async fn durable(base: u8, quota: u64, gc: Duration) -> Durable {
     let coord = bind(base).await;
     let job = JobLink {
         coordinator: coord.id(),
+        key: coord.key_id(),
         relay: BoundedString::new(),
         secret: [base; 16],
     };

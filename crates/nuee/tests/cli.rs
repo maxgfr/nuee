@@ -336,7 +336,7 @@ fn truncated_link_is_a_usage_error() {
         .cmd()
         .args([
             "get",
-            "https://maxgfr.github.io/nuee/#/F/AEBAGBAFAYDQQCIKBM",
+            "https://maxgfr.github.io/nuee/#/F/AIBAGBAFAYDQQCIKBM",
         ])
         .output()
         .expect("run");
@@ -346,7 +346,7 @@ fn truncated_link_is_a_usage_error() {
 
     let out = node
         .cmd()
-        .args(["--json", "join", "#/J/AE"])
+        .args(["--json", "join", "#/J/AI"])
         .output()
         .expect("run");
     assert_eq!(out.status.code(), Some(2));

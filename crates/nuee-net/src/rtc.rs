@@ -207,16 +207,17 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nuee_proto::{Hash, Payload, Signature};
+    use nuee_proto::{Hash, NodeKey, Payload, sign_result};
 
     fn result(lease: u64, len: usize) -> Msg {
         let bytes = vec![7u8; len];
+        let output_hash = Hash::of(&bytes);
         Msg::Result {
             lease,
-            output_hash: Hash::of(&bytes),
+            output_hash,
             output: Payload::Inline(bytes.try_into().expect("inline")),
             duration_ms: 3,
-            sig: Signature::from_bytes(&[0u8; 64]),
+            sig: sign_result(&NodeKey::from_bytes(&[1; 32]), lease, &output_hash),
         }
     }
 

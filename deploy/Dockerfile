@@ -3,7 +3,7 @@
 # Build from the repository root: docker build -f deploy/Dockerfile .
 
 # Base images are pinned by digest (tag kept for reading); Dependabot's docker ecosystem bumps both.
-FROM rust:1.99-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS builder
+FROM rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86 AS builder
 WORKDIR /build/nuee
 # Only what the build needs is copied: the context's target/ directories stay out.
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./

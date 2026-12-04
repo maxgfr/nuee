@@ -717,6 +717,151 @@ fn plan_replaces_absent_and_failed_holders() {
     assert_ne!(next[0], holder);
 }
 
+fn releases_of(orders: &[Order]) -> Vec<EndpointId> {
+    orders
+        .iter()
+        .filter_map(|o| match o {
+            Order::Release { member, .. } => Some(*member),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_lost_copy_is_kept_until_the_target_is_met_again() {
+    // Two members, two copies wanted: no spare member to replace a lost copy.
+    let mut m = manager(2);
+    m.request(H, 1000, Vec::new(), [1; 16], 2).expect("request");
+    let orders = m.plan(0);
+    done_all(&mut m, 0, &orders, H);
+    let (away, here) = (id(1), id(2));
+
+    // The first member does not answer for longer than the absence delay, while staying in
+    // the swarm: its copy is lost, yet no order may release it, since it may be the last.
+    let mut now = 0;
+    while now < 3_000 {
+        now += 100;
+        for o in m.plan(now) {
+            assert!(!matches!(o, Order::Release { .. }), "{o:?}");
+            match o {
+                Order::Probe { member } => {
+                    let complete = (member != away).then(|| vec![H]);
+                    m.apply(now, Report::Probe { member, complete });
+                }
+                Order::Challenge { member, hash, .. } => {
+                    let outcome = if member == away {
+                        Challenged::Unreachable
+                    } else {
+                        Challenged::Passed
+                    };
+                    m.apply(
+                        now,
+                        Report::Challenge {
+                            member,
+                            hash,
+                            outcome,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let lost = |m: &DurabilityManager| {
+        m.blob(&H)
+            .and_then(|b| b.holders.iter().find(|h| h.member == away))
+            .map(|h| h.state)
+    };
+    assert_eq!(lost(&m), Some(HolderState::Lost));
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(vec![here]));
+
+    // It answers again, listing its copy complete: the copy is held again and challenged.
+    let mut probed = false;
+    while !probed && now < 4_000 {
+        now += 100;
+        probed = m
+            .plan(now)
+            .iter()
+            .any(|o| matches!(o, Order::Probe { member } if *member == away));
+    }
+    assert!(probed);
+    m.apply(
+        now,
+        Report::Probe {
+            member: away,
+            complete: Some(vec![H]),
+        },
+    );
+    assert_eq!(lost(&m), Some(HolderState::Holding));
+    now += 100;
+    let orders = m.plan(now);
+    assert!(
+        orders
+            .iter()
+            .any(|o| matches!(o, Order::Challenge { member, .. } if *member == away)),
+        "{orders:?}"
+    );
+    assert!(releases_of(&orders).is_empty());
+    assert!(replicate_targets(&orders).is_empty());
+    assert_eq!(m.blob(&H).map(|b| b.holding().len()), Some(2));
+}
+
+#[test]
+fn a_failed_copy_is_released_only_once_replaced() {
+    let mut m = manager(2);
+    m.request(H, 1000, Vec::new(), [1; 16], 1).expect("request");
+    let orders = m.plan(0);
+    done_all(&mut m, 0, &orders, H);
+    let holder = replicate_targets(&orders)[0];
+    let spare = if holder == id(1) { id(2) } else { id(1) };
+    m.apply(
+        1,
+        Report::Challenge {
+            member: holder,
+            hash: H,
+            outcome: Challenged::Failed,
+        },
+    );
+
+    // The replacement is ordered; the failed copy stays until it is confirmed.
+    let orders = m.plan(2);
+    assert_eq!(replicate_targets(&orders), vec![spare]);
+    assert!(releases_of(&orders).is_empty());
+    assert!(releases_of(&m.plan(3)).is_empty());
+
+    // A copy that failed a challenge is not taken back because it is listed again.
+    m.apply(
+        4,
+        Report::Probe {
+            member: holder,
+            complete: Some(vec![H]),
+        },
+    );
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(Vec::new()));
+
+    // Once the replacement is held, the failed copy is released.
+    m.apply(
+        5,
+        Report::Replicate {
+            member: spare,
+            hash: H,
+            outcome: Replicated::Done,
+        },
+    );
+    assert_eq!(releases_of(&m.plan(6)), vec![holder]);
+
+    // The same holds after a restart: the failure is persisted.
+    let json = serde_json::to_vec(m.state()).expect("serialize");
+    let state: DurableState = serde_json::from_slice(&json).expect("parse");
+    let failed = state
+        .blobs
+        .iter()
+        .flat_map(|b| b.holders.iter())
+        .find(|h| h.member == holder)
+        .map(|h| h.failed);
+    assert_eq!(failed, Some(true));
+}
+
 #[test]
 fn plan_restarts_from_saved_state() {
     let mut m = manager(3);

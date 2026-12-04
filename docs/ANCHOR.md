@@ -87,10 +87,13 @@ docker compose -f deploy/compose.yml --env-file deploy/.env up -d
 docker compose -f deploy/compose.yml logs anchor | grep '#/X/'
 ```
 
-The image is `ghcr.io/maxgfr/nuee` (distroless, non-root, read-only root file system, every
-capability dropped except `NET_BIND_SERVICE`, `no-new-privileges`). State is in two named
-volumes: `nuee-data` (`/data`: blobs, jobs, results, `durable.json`, ACME cache) and
-`nuee-config` (`/config`: the identity key).
+The image is `ghcr.io/maxgfr/nuee` at the release the compose file comes with: each release
+sets that version in `deploy/compose.yml`, and `NUEE_VERSION` in the `.env` file picks another
+one. There is no moving tag to follow, so an anchor only changes version when you upgrade it.
+It is distroless (non-root, read-only root file system, every capability dropped except
+`NET_BIND_SERVICE`, `no-new-privileges`). State is in two named volumes: `nuee-data` (`/data`:
+blobs, jobs, results, `durable.json`, ACME cache) and `nuee-config` (`/config`: the identity
+key).
 
 ### systemd
 
@@ -168,8 +171,9 @@ Backups hold secrets (admin and swarm secrets, result keys): encrypt them.
 
 ## Upgrades
 
-Pull and restart (`docker compose pull && docker compose up -d`, or replace
-`/usr/local/bin/nuee` and `systemctl restart nuee`). Running jobs resume from the outputs
+Move to the new version on purpose: `git pull` (or set `NUEE_VERSION` in `deploy/.env`) and
+`docker compose -f deploy/compose.yml --env-file deploy/.env up -d`, or replace
+`/usr/local/bin/nuee` and `systemctl restart nuee`. Running jobs resume from the outputs
 already stored; links stay valid as long as the identity key and the secrets are kept. Read
 the release notes for protocol changes: peers and the web page must speak the same protocol
 version as the anchor.

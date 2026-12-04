@@ -111,6 +111,9 @@ pub struct Holder {
     /// An order about this copy is in flight.
     #[serde(skip)]
     pub busy: bool,
+    /// The copy failed a challenge: a probe listing it again does not take it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// A blob kept durable.
@@ -936,7 +939,8 @@ impl DurabilityManager {
 
     /// Decides what to do at `now`: replace absent or failed copies, place missing ones on
     /// members with room (never two copies on one member), release extra ones, challenge
-    /// and probe holders when due. Orders are marked in flight until their report arrives.
+    /// and probe holders when due. A lost copy is released only once the confirmed copies
+    /// reach the target. Orders are marked in flight until their report arrives.
     pub fn plan(&mut self, now: u64) -> Vec<Order> {
         let cfg = self.cfg;
         let mut orders = Vec::new();
@@ -998,13 +1002,20 @@ impl DurabilityManager {
             };
             let (hash, size, target, live) = (b.hash, b.size, usize::from(b.target), b.live());
 
-            // Lost copies on reachable members are dropped.
-            let lost: Vec<EndpointId> = b
-                .holders
-                .iter()
-                .filter(|h| h.state == HolderState::Lost && !h.busy && present.contains(&h.member))
-                .map(|h| h.member)
-                .collect();
+            // Lost copies on reachable members are dropped, but only once confirmed copies reach
+            // the target again: until then a lost copy may be the last one left, and a member
+            // that was only away still has it (a probe takes it back).
+            let lost: Vec<EndpointId> = if b.holding().len() < target {
+                Vec::new()
+            } else {
+                b.holders
+                    .iter()
+                    .filter(|h| {
+                        h.state == HolderState::Lost && !h.busy && present.contains(&h.member)
+                    })
+                    .map(|h| h.member)
+                    .collect()
+            };
 
             // A shard placed once with no copy left is rebuilt (plan_repairs), not refetched.
             let awaiting_rebuild = b.shard_of.is_some() && b.placed && live == 0;
@@ -1099,6 +1110,7 @@ impl DurabilityManager {
                     last_seen_ms: now,
                     last_challenge_ms: now,
                     busy: true,
+                    failed: false,
                 });
             }
 
@@ -1118,14 +1130,17 @@ impl DurabilityManager {
             }
         }
 
-        // Probes of every member holding something.
+        // Probes of every member holding something, and of the members back in the swarm with
+        // a copy lost while they were away, which they may still have.
         let holders: Vec<EndpointId> = {
             let mut v: Vec<EndpointId> = self
                 .state
                 .blobs
                 .iter()
                 .flat_map(|b| b.holders.iter())
-                .filter(|h| h.state != HolderState::Lost)
+                .filter(|h| {
+                    h.state != HolderState::Lost || (!h.failed && present.contains(&h.member))
+                })
                 .map(|h| h.member)
                 .collect();
             v.sort();
@@ -1224,6 +1239,7 @@ impl DurabilityManager {
                         tracing::info!(%member, %hash, "copy lost: challenge failed");
                         h.last_seen_ms = now;
                         h.state = HolderState::Lost;
+                        h.failed = true;
                     }
                     Challenged::Unreachable => {}
                 }
@@ -1237,15 +1253,31 @@ impl DurabilityManager {
                 };
                 for b in &mut self.state.blobs {
                     let hash = b.hash;
+                    let mut back = false;
                     if let Some(h) = b.holder_mut(&member) {
                         if h.state == HolderState::Lost {
-                            continue;
+                            // A copy lost while its member was away, listed complete again: it
+                            // counts again, and is challenged at once.
+                            if !h.busy && !h.failed && complete.contains(&hash) {
+                                tracing::info!(%member, %hash, "copy back: listed again");
+                                h.state = HolderState::Holding;
+                                h.last_seen_ms = now;
+                                h.last_challenge_ms = 0;
+                                back = true;
+                            }
+                        } else {
+                            h.last_seen_ms = now;
+                            if h.state == HolderState::Holding
+                                && !h.busy
+                                && !complete.contains(&hash)
+                            {
+                                tracing::info!(%member, %hash, "copy lost: no longer listed");
+                                h.state = HolderState::Lost;
+                            }
                         }
-                        h.last_seen_ms = now;
-                        if h.state == HolderState::Holding && !h.busy && !complete.contains(&hash) {
-                            tracing::info!(%member, %hash, "copy lost: no longer listed");
-                            h.state = HolderState::Lost;
-                        }
+                    }
+                    if back {
+                        b.placed = true;
                     }
                 }
             }

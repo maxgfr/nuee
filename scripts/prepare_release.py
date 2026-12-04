@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Set the release version in Cargo.toml ([workspace.package]), Cargo.lock and fuzz/Cargo.lock (nuee* packages)."""
+"""Set the release version in Cargo.toml ([workspace.package]), Cargo.lock and fuzz/Cargo.lock
+(nuee* packages), and the default image of deploy/compose.yml."""
 
 import re
 import sys
@@ -33,6 +34,17 @@ def set_lock_versions(text: str, version: str) -> str:
     return text
 
 
+def set_compose_image(text: str, version: str) -> str:
+    text, count = re.subn(
+        r"(?m)^(\s*image: ghcr\.io/maxgfr/nuee:\$\{NUEE_VERSION:-)[^}]*\}",
+        rf"\g<1>{version}}}",
+        text,
+    )
+    if count != 1:
+        fail("deploy/compose.yml has no image with a NUEE_VERSION default")
+    return text
+
+
 def main() -> None:
     if len(sys.argv) != 2 or not SEMVER.match(sys.argv[1]):
         fail("usage: prepare_release.py <major.minor.patch>")
@@ -43,6 +55,8 @@ def main() -> None:
     # The fuzz workspace depends on the crates by path, so its lockfile records them too.
     for lock in (root / "Cargo.lock", root / "fuzz" / "Cargo.lock"):
         lock.write_text(set_lock_versions(lock.read_text(), version))
+    compose = root / "deploy" / "compose.yml"
+    compose.write_text(set_compose_image(compose.read_text(), version))
     print(f"prepare_release: version set to {version}")
 
 

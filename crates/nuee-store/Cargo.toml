@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 nuee-proto = { workspace = true }
 nuee-net = { workspace = true }
-pqbox = { workspace = true }
+pqbox = { workspace = true, features = ["suite-max"] }
 tar = { workspace = true }
 bytes = { workspace = true }
 rand = { workspace = true, features = ["std", "std_rng"] }

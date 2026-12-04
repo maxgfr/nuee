@@ -60,6 +60,10 @@ updates:
       # style of <select>'s own shadow tree, so every page with a <select> logs a CSP violation.
       - dependency-name: '@playwright/test'
         versions: ['1.64.x']
+      # Firefox 159 (Playwright 1.65) crashes its content process (SIGSEGV) while axe-core
+      # analyses the join, file, run and share pages, so the a11y-firefox tests fail.
+      - dependency-name: '@playwright/test'
+        versions: ['1.65.x']
   # The example app a group builds in the docs: its build has to keep working.
   - package-ecosystem: npm
     directory: /examples/app

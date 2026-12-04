@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "nuee"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -3813,7 +3813,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "nuee-proto",
  "proptest",
@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-exec"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "nix",
  "nuee-proto",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-gpu"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-host"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-net"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "futures-lite",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-proto"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "data-encoding",
  "getrandom 0.4.3",
@@ -3921,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-store"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-train"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "nuee-proto",
  "pqbox",
@@ -3957,7 +3957,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-web"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "console_error_panic_hook",

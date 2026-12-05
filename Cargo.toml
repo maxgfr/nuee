@@ -61,7 +61,7 @@ getrandom04 = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
 
 # Execution, compute
 wasmparser = { version = "0.263", default-features = false }
-wasmtime = { version = "=50.0.3", default-features = false }
+wasmtime = { version = "=50.0.4", default-features = false }
 wat = "1"
 nix = { version = "0.31", default-features = false }
 wgpu = "30"

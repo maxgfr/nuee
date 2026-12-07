@@ -46,7 +46,7 @@ rustls = { version = "0.23", default-features = false }
 # Encoding, crypto. Every cryptographic operation of nuee goes through pqbox (suite pqbox-max).
 # No feature here: hashes, HKDF, HMAC and AEAD are always compiled, and the crates that seal or
 # sign (nuee-proto, nuee-store) add `suite-max`. No Argon2id, no xwing suite (1.2 for the features).
-pqbox = { version = "1.2.1", default-features = false }
+pqbox = { version = "1.4.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1.1.3", default-features = false }

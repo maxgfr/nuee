@@ -12,11 +12,14 @@ env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.99.0
 jobs:
+  # Only run the full release gate when semantic-release has a version to
+  # publish. Docs/CI-only merges need not repeat the entire pull-request suite.
   verify:
-    if: github.ref == 'refs/heads/main'
+    needs: version
+    if: needs.version.outputs.version != ''
     uses: ./.github/workflows/ci.yml
-  # The version, the task modules and the binaries are built while verify runs: only
-  # publish waits for it, so a release takes as long as the slower of the two.
+  # Once a release is resolved, build the binaries while the full gate runs.
+  # Publish still waits for every verification job and every binary.
   version:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04

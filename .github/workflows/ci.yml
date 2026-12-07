@@ -22,6 +22,10 @@ jobs:
         # Groups of scripts/check.sh, side by side; together they are every stage of the gate.
         stage: [static, test, e2e-1, e2e-2, e2e-3, fuzz]
         os: [ubuntu-24.04, macos-15]
+        # Every PR keeps every Linux stage (including all three browser engines,
+        # fuzzing and security checks) and the native macOS workspace tests.
+        # Repeat the full macOS matrix for releases and manual full CI only.
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-15","stage":"static"},{"os":"macos-15","stage":"e2e-1"},{"os":"macos-15","stage":"e2e-2"},{"os":"macos-15","stage":"e2e-3"},{"os":"macos-15","stage":"fuzz"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
     # Far below the 6-hour job limit; the e2e suite stops itself after 45 minutes.
     timeout-minutes: 120
@@ -47,9 +51,11 @@ jobs:
           key: ${{ matrix.stage == 'static' && 'static' || 'build' }}
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.stage == 'static' || matrix.stage == 'test') }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.stage == 'static' || startsWith(matrix.stage, 'e2e')
         with:
           node-version: '24'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.stage == 'test' || startsWith(matrix.stage, 'e2e')
         with:
           python-version: '3.12'
       # Rebuilding the manual page index after every package is most of an apt install's time.
@@ -73,14 +79,16 @@ jobs:
         run: |
           brew install llvm
           llvm_prefix=$(brew --prefix llvm)
-          "$llvm_prefix/bin/clang" --target=wasm32-unknown-unknown --print-targets | grep -q wasm32
+          llvm_targets=$("$llvm_prefix/bin/clang" --target=wasm32-unknown-unknown --print-targets)
+          grep -q wasm32 <<<"$llvm_targets"
           {
             echo "CC_wasm32_unknown_unknown=$llvm_prefix/bin/clang"
             echo "AR_wasm32_unknown_unknown=$llvm_prefix/bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: matrix.stage != 'test'
         with:
-          tool: wasm-bindgen@0.2.128,wasm-pack@0.15.0,cargo-deny@0.20.2,cargo-audit@0.22.2,cargo-fuzz@0.13.2,shellcheck@0.11.0
+          tool: ${{ matrix.stage == 'fuzz' && 'cargo-fuzz@0.13.2' || matrix.stage == 'static' && 'wasm-bindgen@0.2.128,wasm-pack@0.15.0,cargo-deny@0.20.2,cargo-audit@0.22.2,shellcheck@0.11.0' || 'wasm-bindgen@0.2.128,wasm-pack@0.15.0' }}
       # install-action has no actionlint manifest at this pin; the Go module proxy checksums it.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.stage == 'static'
@@ -90,6 +98,7 @@ jobs:
       - run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
         if: matrix.stage == 'static'
       - name: Install binaryen (wasm-opt)
+        if: matrix.stage == 'static' || startsWith(matrix.stage, 'e2e')
         run: |
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) asset=x86_64-linux sum=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 ;;
@@ -106,6 +115,7 @@ jobs:
           tar -xzf "$tarball" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
       - run: wasm-opt --version
+        if: matrix.stage == 'static' || startsWith(matrix.stage, 'e2e')
       - run: npm ci --prefix e2e --ignore-scripts --no-audit --no-fund
         if: startsWith(matrix.stage, 'e2e')
       # The browsers are kept between runs; their system libraries are installed each time.

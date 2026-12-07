@@ -9,7 +9,7 @@ name: nuee
 
 services:
   anchor:
-    image: ghcr.io/maxgfr/nuee:${NUEE_VERSION:-0.10.4}
+    image: ghcr.io/maxgfr/nuee:${NUEE_VERSION:-0.10.5}
     build:
       context: ..
       dockerfile: deploy/Dockerfile

@@ -85,7 +85,7 @@ jobs:
             echo "CC_wasm32_unknown_unknown=$llvm_prefix/bin/clang"
             echo "AR_wasm32_unknown_unknown=$llvm_prefix/bin/llvm-ar"
           } >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         if: matrix.stage != 'test'
         with:
           tool: ${{ matrix.stage == 'fuzz' && 'cargo-fuzz@0.13.2' || matrix.stage == 'static' && 'wasm-bindgen@0.2.128,wasm-pack@0.15.0,cargo-deny@0.20.2,cargo-audit@0.22.2,shellcheck@0.11.0' || 'wasm-bindgen@0.2.128,wasm-pack@0.15.0' }}

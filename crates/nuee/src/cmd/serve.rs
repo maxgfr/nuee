@@ -2074,11 +2074,7 @@ pub(crate) async fn run_anchor(
                 .map_err(|e| fail(exit::ERROR, format!("cannot listen on {addr}: {e}")))?;
             let local = listener.local_addr()?;
             let g = g.clone();
-            tokio::spawn(async move {
-                if let Err(e) = g.serve(listener).await {
-                    tracing::warn!("gateway stopped: {e}");
-                }
-            });
+            tokio::spawn(g.serve(listener));
             Some(local)
         }
         _ => None,

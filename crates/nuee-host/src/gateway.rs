@@ -48,6 +48,8 @@ pub const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time allowed to send the request body once the head arrived; with [`HEADER_TIMEOUT`] it
 /// bounds a whole request, so slow clients cannot hold connection slots.
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pause after a connection could not be accepted.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// Longest request target accepted.
 pub const MAX_TARGET: usize = 2048;
 
@@ -407,7 +409,7 @@ impl Gateway {
             None => (target, None),
         };
         if let Some(rest) = path.strip_prefix("/s/") {
-            return self.site(method, rest);
+            return self.site(method, rest, query);
         }
         if let Some(rest) = path.strip_prefix("/x/") {
             return self.proxy(client, method, rest, query, headers, body).await;
@@ -418,7 +420,21 @@ impl Gateway {
         self.plain(StatusCode::NOT_FOUND, "not found")
     }
 
-    fn site(&self, method: &Method, rest: &str) -> Response<Full<Bytes>> {
+    /// Sends a folder named without its slash to the folder: the relative links of its page
+    /// resolve from there. The location is relative, so it holds behind a path prefix and
+    /// cannot leave this host.
+    fn to_folder(&self, rest: &str, query: Option<&str>) -> Response<Full<Bytes>> {
+        let last = rest.rsplit('/').next().unwrap_or_default();
+        let query = query.map(|q| format!("?{q}")).unwrap_or_default();
+        let Ok(location) = HeaderValue::from_str(&format!("./{last}/{query}")) else {
+            return self.plain(StatusCode::NOT_FOUND, "not found");
+        };
+        let mut resp = self.plain(StatusCode::TEMPORARY_REDIRECT, "see the folder");
+        resp.headers_mut().insert(header::LOCATION, location);
+        resp
+    }
+
+    fn site(&self, method: &Method, rest: &str, query: Option<&str>) -> Response<Full<Bytes>> {
         if method != Method::GET && method != Method::HEAD {
             let mut resp = self.plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
             resp.headers_mut()
@@ -441,11 +457,16 @@ impl Gateway {
             return self.plain(StatusCode::BAD_REQUEST, "unsafe path");
         };
         let mut name = segments.join("/");
+        let index = if name.is_empty() {
+            "index.html".to_owned()
+        } else {
+            format!("{name}/index.html")
+        };
+        if !decoded.ends_with('/') && !site.contains_key(&name) && site.contains_key(&index) {
+            return self.to_folder(rest, query);
+        }
         if wants_dir {
-            if !name.is_empty() {
-                name.push('/');
-            }
-            name.push_str("index.html");
+            name = index;
         }
         let Some(bytes) = site.get(&name).cloned() else {
             return self.plain(StatusCode::NOT_FOUND, "not found");
@@ -542,10 +563,18 @@ impl Gateway {
     }
 
     /// Serves HTTP/1.1 on `listener` until the task is dropped.
-    pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+    pub async fn serve(self, listener: TcpListener) {
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
-            let (stream, remote) = listener.accept().await?;
+            let (stream, remote) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    // A client gone too early, or no file descriptor left: both pass.
+                    tracing::warn!("gateway accept failed: {e}");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                    continue;
+                }
+            };
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 tracing::debug!(%remote, "gateway full, connection dropped");
                 continue;
@@ -715,6 +744,28 @@ mod tests {
                 "cross-origin",
                 "{target}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_its_slash_leads_to_the_folder() {
+        // Without the slash, the relative links of the page would resolve next to the folder.
+        let g = gw(false);
+        for (target, location) in [
+            ("/s/abc", "./abc/"),
+            ("/s/abc?lang=fr", "./abc/?lang=fr"),
+            ("/s/abc/docs", "./docs/"),
+            ("/s/abc/docs?a=//b", "./docs/?a=//b"),
+            ("/s/abc/d%6fcs", "./d%6fcs/"),
+        ] {
+            let r = get(&g, target).await;
+            assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT, "{target}");
+            assert_eq!(header(&r, "location"), location, "{target}");
+            assert_eq!(header(&r, "content-security-policy"), "sandbox");
+        }
+        for missing in ["/s/abc/css", "/s/abc/nope", "/s/nope"] {
+            let r = get(&g, missing).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{missing}");
         }
     }
 

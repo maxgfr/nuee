@@ -341,9 +341,9 @@ pub(crate) struct ProviderRef {
     pub relay: String,
 }
 
-/// Most tasks in one anchored job.
 /// Time an admin client that passed the hello has to send its request.
 const ADMIN_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most tasks in one anchored job.
 const MAX_TASKS: usize = 100_000;
 /// Largest inputs bundle.
 const MAX_BUNDLE: u64 = 1 << 30;
@@ -778,14 +778,11 @@ impl Anchor {
             }
             Hash::of(&buf).to_string()
         };
-        let mut book = self.book.lock().await;
-        if let Some(rec) = book.jobs.values().find(|r| r.key == key) {
-            return (200, self.created(rec.id, true));
-        }
-        if book.core.len() >= nuee_proto::limits::MAX_JOBS {
-            return err(503, "the anchor runs too many jobs; try later");
+        if let Some(answer) = self.known_or_full(&*self.book.lock().await, &key) {
+            return answer;
         }
 
+        // The submitter may be slow or gone: nothing waits for the book meanwhile.
         let Ok(provider) = sub.provider.id.parse::<EndpointId>() else {
             return err(400, "the provider id is malformed");
         };
@@ -841,7 +838,14 @@ impl Anchor {
         {
             return err(400, "the inputs bundle does not match the input hashes");
         }
+        if let Err(e) = self.sync(&self.hub).await {
+            return err(500, format!("{e:#}"));
+        }
 
+        let mut book = self.book.lock().await;
+        if let Some(answer) = self.known_or_full(&book, &key) {
+            return answer;
+        }
         let id = book.jobs.keys().next_back().map_or(1, |n| n + 1);
         let rec = JobRecord {
             id,
@@ -857,9 +861,6 @@ impl Anchor {
             failed: 0,
             results: None,
         };
-        if let Err(e) = self.sync(&self.hub).await {
-            return err(500, format!("{e:#}"));
-        }
         if let Err(e) = self.save_job(&rec) {
             return err(500, format!("cannot keep the job: {e:#}"));
         }
@@ -873,6 +874,15 @@ impl Anchor {
         tracing::info!(job = id, name = %rec.name, "job accepted from {provider}");
         book.jobs.insert(id, rec);
         (201, self.created(id, false))
+    }
+
+    /// The answer to a submission that starts no job: this one is known, or there is no room.
+    fn known_or_full(&self, book: &Book, key: &str) -> Option<Reply> {
+        if let Some(rec) = book.jobs.values().find(|r| r.key == key) {
+            return Some((200, self.created(rec.id, true)));
+        }
+        (book.core.len() >= nuee_proto::limits::MAX_JOBS)
+            .then(|| err(503, "the anchor runs too many jobs; try later"))
     }
 
     fn created(&self, id: u32, existing: bool) -> Value {
@@ -1103,9 +1113,14 @@ impl Anchor {
         if let Some(gateway) = &self.gateway {
             gateway.remove_site(id);
         }
-        if self.group.is_some()
-            && let Ok(hash) = id.parse::<Hash>()
-        {
+        if self.group.is_some() {
+            self.drop_copy(id).await;
+        }
+    }
+
+    /// Stops offering and keeping one of the group's blobs.
+    async fn drop_copy(&self, id: &str) {
+        if let Ok(hash) = id.parse::<Hash>() {
             self.acceptor.remove(&hash);
             if let Err(e) = self.files_hub.untag(&nuee_store::blob_tag(hash)).await {
                 tracing::warn!("cannot drop {hash}: {e}");
@@ -1197,10 +1212,19 @@ impl Anchor {
             link: req.link,
         };
         let mut book = self.book.lock().await;
-        book.drive.retain(|f| f.name != file.name);
+        // A name points to one file: the version it replaces goes away.
+        let (replaced, kept) = std::mem::take(&mut book.drive)
+            .into_iter()
+            .partition::<Vec<_>, _>(|f| f.name == file.name);
+        book.drive = kept;
         book.drive.push(file.clone());
         if let Err(e) = self.save_list("drive.json", &book.drive) {
             return err(500, format!("{e:#}"));
+        }
+        for old in replaced {
+            if !book.drive.iter().any(|f| f.id == old.id) {
+                self.drop_copy(&old.id).await;
+            }
         }
         (201, json!({ "id": file.id, "name": file.name }))
     }
@@ -1247,12 +1271,7 @@ impl Anchor {
         if let Err(e) = self.save_list("drive.json", &book.drive) {
             return err(500, format!("{e:#}"));
         }
-        if let Ok(hash) = file.id.parse::<Hash>() {
-            self.acceptor.remove(&hash);
-            if let Err(e) = self.files_hub.untag(&nuee_store::blob_tag(hash)).await {
-                tracing::warn!("cannot drop {hash}: {e}");
-            }
-        }
+        self.drop_copy(&file.id).await;
         (200, json!({ "removed": file.id }))
     }
 
@@ -1516,6 +1535,14 @@ impl std::fmt::Debug for AdminHandler {
 }
 
 fn response(status: u16, body: &Value) -> HttpResponse {
+    let (status, body) = match BoundedBytes::try_from(body.to_string().into_bytes()) {
+        Ok(body) => (status, body),
+        Err(_) => (
+            500,
+            BoundedBytes::try_from(br#"{"error":"the answer is too large"}"#.to_vec())
+                .unwrap_or_default(),
+        ),
+    };
     let mut headers = BoundedVec::new();
     if let (Ok(name), Ok(value)) = (
         BoundedString::try_from("content-type"),
@@ -1527,7 +1554,7 @@ fn response(status: u16, body: &Value) -> HttpResponse {
     HttpResponse {
         status,
         headers,
-        body: BoundedBytes::try_from(body.to_string().into_bytes()).unwrap_or_default(),
+        body,
     }
 }
 
@@ -2742,15 +2769,23 @@ pub(crate) async fn follow_job(
         ));
     }
     if failed > 0 {
-        return Err(fail(
-            exit::ERROR,
-            format!(
-                "{failed} tasks failed for good; the others are in {}",
-                out.display()
-            ),
-        ));
+        return Err(fail(exit::ERROR, failure(failed, out, slow_hint.is_some())));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What to say of a job with `failed` tasks. A `native` one is a single command, whose own
+/// failure is a result with a log: here it never got to its end.
+fn failure(failed: u64, out: &Path, native: bool) -> String {
+    if native {
+        return "the command never finished: it ran past --timeout, or no machine could start it; \
+                run it again with --fresh"
+            .to_owned();
+    }
+    format!(
+        "{failed} tasks failed for good; the others are in {}",
+        out.display()
+    )
 }
 
 /// Hands a published site to an anchor's gateway. The anchor gets the full link, key
@@ -2795,6 +2830,26 @@ mod tests {
         ] {
             assert_eq!(visitor_asks(method, path), None, "{method} {path}");
         }
+    }
+
+    #[test]
+    fn an_answer_above_the_limit_is_an_error_not_an_empty_success() {
+        let long = "x".repeat(nuee_proto::limits::MAX_HTTP_BODY);
+        let answer = response(200, &json!({ "files": long }));
+        assert_eq!(answer.status, 500);
+        let body: Value = serde_json::from_slice(answer.body.as_slice()).expect("json");
+        assert_eq!(body["error"], "the answer is too large");
+    }
+
+    #[test]
+    fn a_command_without_a_result_says_how_to_run_it_again() {
+        let build = failure(1, Path::new("tmp"), true);
+        assert!(
+            build.contains("--timeout") && build.contains("--fresh"),
+            "{build}"
+        );
+        assert!(!build.contains("tmp"), "{build}");
+        assert!(failure(2, Path::new("out"), false).ends_with("in out"));
     }
 
     #[test]

@@ -480,6 +480,94 @@ fn the_drive_survives_the_loss_of_its_coordinator() {
     assert!(status.success(), "rm failed: {out:?}");
 }
 
+/// The blobs the group's coordinator holds on to, read from its store once it stopped.
+fn kept_blobs(node: &Node) -> usize {
+    let groups = node.path().join("data/groups");
+    let group = std::fs::read_dir(groups)
+        .expect("groups")
+        .next()
+        .expect("one group")
+        .expect("entry");
+    let store = group.path().join("anchor/files/blobs");
+    assert!(store.join("blobs.db").exists(), "no store in {store:?}");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        use futures_util::StreamExt as _;
+        let store = iroh_blobs::store::fs::FsStore::load(&store)
+            .await
+            .expect("open the store");
+        let tags = store.tags().list().await.expect("tags");
+        let count = tags
+            .filter(|t| {
+                let kept = t
+                    .as_ref()
+                    .is_ok_and(|t| t.name.0.starts_with(b"nuee/blob/"));
+                std::future::ready(kept)
+            })
+            .count()
+            .await;
+        store.shutdown().await.expect("close the store");
+        count
+    })
+}
+
+#[test]
+fn the_drive_replaces_and_removes_exactly_the_file_named() {
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let a = Node::new();
+    let run = |args: &[&str]| {
+        let mut cmd = a.with_relay(&relay);
+        cmd.args(args);
+        let (status, out) = finish(cmd);
+        assert!(status.success(), "{args:?} failed: {out:?}");
+        out
+    };
+    let out = run(&["group", "create", "friends"]);
+    let link = named(&out, "link")["link"].as_str().expect("link");
+    let mut cmd = a.with_relay(&relay);
+    cmd.args(["group", "up", link, "--slots", "1"]);
+    let mut up = Guard::spawn(cmd);
+    up.event("anchor");
+
+    let file = a.path().join("draft.txt");
+    let file = file.to_str().expect("path");
+    let put = |name: &str, text: &str| {
+        std::fs::write(file, text).expect("file");
+        run(&["group", "put", link, file, "--name", name]);
+    };
+    let names = || {
+        let out = run(&["group", "ls", link]);
+        let files = named(&out, "drive")["files"].as_array().expect("files");
+        files
+            .iter()
+            .map(|f| f["name"].as_str().expect("name").to_owned())
+            .collect::<Vec<_>>()
+    };
+    put("notes", "first version");
+    put("notes", "second version");
+    put("notes?old", "not the notes");
+    put("2026/december", "a name with a slash");
+    assert_eq!(names(), ["notes", "notes?old", "2026/december"]);
+
+    run(&["group", "rm", link, "notes?old"]);
+    assert_eq!(names(), ["notes", "2026/december"]);
+    run(&["group", "rm", link, "2026/december"]);
+    assert_eq!(names(), ["notes"]);
+
+    let stop = Command::new("kill")
+        .args(["-INT", &up.child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(stop.success());
+    assert!(up.wait().success(), "the coordinator stops cleanly");
+    assert_eq!(
+        kept_blobs(&a),
+        1,
+        "replaced and removed files leave the disk"
+    );
+}
+
 /// A CI key builds on the group's machines, without being able to do anything else.
 #[test]
 fn a_ci_key_builds_and_brings_the_output_back() {

@@ -449,3 +449,99 @@ fn wrong_admin_secret_is_refused_and_the_store_member_joins() {
     );
     drop(a);
 }
+
+/// One request to the anchor's admin API.
+async fn admin(
+    net: &nuee_net::Net,
+    link: &nuee_proto::ServiceLink,
+    method: &str,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<nuee_proto::HttpResponse, nuee_host::HostError> {
+    let req = nuee_proto::HttpRequest {
+        proof: [0; 32],
+        method: method.try_into().expect("method"),
+        path: path.try_into().expect("path"),
+        headers: nuee_proto::BoundedVec::new(),
+        body: body.try_into().expect("body"),
+    };
+    nuee_host::http_request(net, link, req).await
+}
+
+/// The anchor fetches a job's inputs from its submitter, who may be slow or gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_submitter_does_not_hold_up_the_anchor() {
+    use nuee_proto::{BoundedVec, Comparator, ExecSpec, Hash, Manifest, SecretKey, TaskKind};
+
+    let node = Node::new();
+    let anchor = start_anchor(&node, &["--local-slots", "0"]);
+    let nuee_proto::Link::Service(link) = nuee_proto::Link::parse(&anchor.link).expect("link")
+    else {
+        panic!("not a service link: {}", anchor.link);
+    };
+    let net = nuee_net::Net::bind(nuee_net::NetConfig {
+        relay: nuee_net::RelayChoice::Custom(vec![anchor.relay.parse().expect("relay")]),
+        ..nuee_net::NetConfig::new(SecretKey::from_bytes(&[7; 32]))
+    })
+    .await
+    .expect("bind");
+    net.online(Duration::from_secs(20)).await.expect("online");
+
+    let manifest = Manifest {
+        version: nuee_proto::PROTO_VERSION,
+        job: 0,
+        name: "slow".try_into().expect("name"),
+        kind: TaskKind::Exec,
+        module: None,
+        module_size: 0,
+        max_memory: 0,
+        assets: BoundedVec::new(),
+        tasks: 1,
+        verify: nuee_proto::VerifyPolicy {
+            mode: nuee_proto::VerifyMode::None,
+            sample_permille: 0,
+            canary_permille: 0,
+        },
+        compare: Comparator::None,
+        deadline_ms: 1000,
+        exec: Some(ExecSpec {
+            repo: "https://example.org/a/b".try_into().expect("repo"),
+            rev: "0".repeat(40).as_str().try_into().expect("rev"),
+            argv: vec!["true".try_into().expect("arg")]
+                .try_into()
+                .expect("argv"),
+            env: BoundedVec::new(),
+            timeout_s: 1,
+            gpu: false,
+        }),
+        train: None,
+        coordinator: link.host,
+    };
+    // Nobody listens under this key: the anchor waits for it until the connection times out.
+    let absent = SecretKey::from_bytes(&[9; 32]).public();
+    let submission = serde_json::json!({
+        "manifest": data_encoding::HEXLOWER
+            .encode(&nuee_proto::encode(&manifest).expect("manifest")),
+        "inputs": [Hash::of(b"").to_string()],
+        "bundle": { "hash": Hash::of(b"bundle").to_string(), "size": 6 },
+        "provider": { "id": absent.to_string(), "relay": anchor.relay },
+    });
+    let submit = {
+        let (net, link) = (net.clone(), link.clone());
+        let body = submission.to_string().into_bytes();
+        tokio::spawn(async move { admin(&net, &link, "POST", "/jobs", body).await })
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(5),
+        admin(&net, &link, "GET", "/status", Vec::new()),
+    )
+    .await;
+    assert!(!submit.is_finished(), "the submission was answered at once");
+    let status = status
+        .expect("the anchor answers while it waits for the submitter")
+        .expect("status");
+    assert_eq!(status.status, 200);
+    submit.abort();
+    net.close().await;
+}

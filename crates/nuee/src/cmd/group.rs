@@ -539,6 +539,18 @@ async fn drive(net: &Net, target: &ServiceLink) -> anyhow::Result<Value> {
     Ok(value)
 }
 
+/// The group's file with this name or id.
+async fn drive_file(net: &Net, target: &ServiceLink, name: &str) -> anyhow::Result<Value> {
+    let value = drive(net, target).await?;
+    value["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|f| f["name"] == name || f["id"] == name)
+        .cloned()
+        .ok_or_else(|| fail(exit::USAGE, format!("the group has no file {name:?}")))
+}
+
 async fn ls(link: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let (net, target) = member_session(link, ctx).await?;
     let value = drive(&net, &target).await?;
@@ -573,14 +585,7 @@ async fn get(
     ctx: &Ctx,
 ) -> anyhow::Result<ExitCode> {
     let (net, target) = member_session(link, ctx).await?;
-    let value = drive(&net, &target).await?;
-    let empty = Vec::new();
-    let file = value["files"]
-        .as_array()
-        .unwrap_or(&empty)
-        .iter()
-        .find(|f| f["name"] == name || f["id"] == name)
-        .ok_or_else(|| fail(exit::USAGE, format!("the group has no file {name:?}")))?;
+    let file = drive_file(&net, &target, name).await?;
     let Ok(Link::File(file_link)) = Link::parse(file["link"].as_str().unwrap_or_default()) else {
         return Err(fail(exit::ERROR, "the coordinator gave no valid link"));
     };
@@ -600,7 +605,9 @@ async fn get(
 
 async fn rm(link: &str, name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let (net, target) = member_session(link, ctx).await?;
-    let path = format!("/drive/{name}");
+    // By id: a name may hold characters that mean something in a path.
+    let file = drive_file(&net, &target, name).await?;
+    let path = format!("/drive/{}", file["id"].as_str().unwrap_or_default());
     let (status, value) = serve::admin(&net, &target, "DELETE", &path, None).await?;
     if status != 200 {
         return Err(serve::admin_error(status, &value));

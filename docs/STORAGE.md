@@ -35,6 +35,9 @@ land outside the output directory (absolute paths, `..`, links pointing out). Th
 opens the same links: it downloads, decrypts and checks in the tab, and shows "Verified: the
 files match the link".
 
+Names, folders and contents travel; permissions do not. A script comes back without its
+executable bit, so archive the folder first (`tar`) when that matters.
+
 ## Pin
 
 ```sh

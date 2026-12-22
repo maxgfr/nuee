@@ -21,6 +21,10 @@ export NUEE_CONFIG_DIR="$state/config" NUEE_DATA_DIR="$state/data"
 
 nuee=${NUEE_BIN:-}
 if [ -z "$nuee" ]; then
+  # Pinned by commit: the release this commit belongs to, as its Cargo.toml says.
+  if [[ "${NUEE_VERSION:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    NUEE_VERSION="v$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_ACTION_PATH/Cargo.toml" | head -n 1)"
+  fi
   case "${NUEE_VERSION:-}" in
     v[0-9]*) base="https://github.com/maxgfr/nuee/releases/download/$NUEE_VERSION" ;;
     *) base="https://github.com/maxgfr/nuee/releases/latest/download" ;;
@@ -47,23 +51,23 @@ fi
 status=0
 if [ -n "${NUEE_SHARDS:-}" ]; then
   printf '%s' "$NUEE_GROUP" | "$nuee" shard "$NUEE_SHARDS" "${args[@]}" --out "$out" -- "$NUEE_COMMAND" || status=$?
-  logs=$(find "$out" -name task-0.bin)
+  find "$out" -name task-0.bin >"$state/logs"
 else
   while IFS= read -r path; do
     if [ -n "$path" ]; then args+=(--keep "$path"); fi
   done <<<"${NUEE_KEEP:-}"
   printf '%s' "$NUEE_GROUP" | "$nuee" build "${args[@]}" --out "$out" -- "$NUEE_COMMAND" || status=$?
-  logs="$out/nuee-build.log"
+  echo "$out/nuee-build.log" >"$state/logs"
 fi
 
 # The logs of what failed, where the person reading the run will look.
 if [ "$status" != 0 ]; then
-  for log in $logs; do
-    if [ -f "$log" ] && ! tail -n 1 "$log" | grep -qx 'nuee-exit-code 0'; then
+  while IFS= read -r log; do
+    if [ -f "$log" ] && [ "$(tail -n 1 "$log")" != 'nuee-exit-code 0' ]; then
       echo "::group::$log"
       tail -n 200 "$log"
       echo "::endgroup::"
     fi
-  done
+  done <"$state/logs"
 fi
 exit "$status"

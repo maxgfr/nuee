@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Set the release version in Cargo.toml ([workspace.package]), Cargo.lock and fuzz/Cargo.lock
-(nuee* packages), and the default image of deploy/compose.yml."""
+(nuee* packages), the default image of deploy/compose.yml, and the action the docs name."""
 
 import re
 import sys
@@ -45,6 +45,14 @@ def set_compose_image(text: str, version: str) -> str:
     return text
 
 
+def set_action_pin(path: Path, version: str) -> None:
+    # An older action downloads an older nuee, which may refuse the links made today.
+    text, count = re.subn(r"maxgfr/nuee@v[0-9.]+", f"maxgfr/nuee@v{version}", path.read_text())
+    if count == 0:
+        fail(f"{path} no longer names the action")
+    path.write_text(text)
+
+
 def main() -> None:
     if len(sys.argv) != 2 or not SEMVER.match(sys.argv[1]):
         fail("usage: prepare_release.py <major.minor.patch>")
@@ -57,6 +65,8 @@ def main() -> None:
         lock.write_text(set_lock_versions(lock.read_text(), version))
     compose = root / "deploy" / "compose.yml"
     compose.write_text(set_compose_image(compose.read_text(), version))
+    for doc in ("README.md", "docs/GROUPS.md", "web/docs/index.html"):
+        set_action_pin(root / doc, version)
     print(f"prepare_release: version set to {version}")
 
 

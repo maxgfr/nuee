@@ -5,7 +5,7 @@ module.exports = {
     './scripts/release-plugin.cjs',
     ['@semantic-release/release-notes-generator', { preset: 'conventionalcommits' }],
     ['@semantic-release/git', {
-      assets: ['Cargo.toml', 'Cargo.lock', 'fuzz/Cargo.lock', 'README.md', 'deploy/compose.yml'],
+      assets: ['Cargo.toml', 'Cargo.lock', 'fuzz/Cargo.lock', 'README.md', 'docs/GROUPS.md', 'web/docs/index.html', 'deploy/compose.yml'],
       message: 'chore(release): ${nextRelease.version} [skip ci]'
     }],
     ['@semantic-release/github', {

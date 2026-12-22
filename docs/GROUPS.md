@@ -124,7 +124,8 @@ the tests need, and needs `--exec-network` to download anything.
 and nothing is run again. A machine that disappears is another matter: its shard goes to another
 machine. Submitting the same command on the same commit returns the results already there.
 
-Add `--fresh` to run again what already has a result, such as a flaky failure.
+Add `--fresh` to run again what already has a result, such as a flaky failure, or a command
+stopped by `--timeout`.
 
 To compare settings instead of cutting a suite, let `{i}` choose them, as in
 `nuee shard 8 --on - -- 'python3 train.py --config configs/{i}.json'`.
@@ -178,7 +179,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: maxgfr/nuee@v0.7.2
+      - uses: maxgfr/nuee@v0.10.5
         with:
           group: ${{ secrets.NUEE_GROUP }}
           key: ${{ secrets.NUEE_KEY }}

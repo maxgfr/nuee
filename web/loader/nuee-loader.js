@@ -12,6 +12,8 @@ const RETRY_EVERY = 60_000;
 const GIVE_UP = 90_000;
 const scope = new URL('./', import.meta.url);
 const CURRENT = new URL('nuee-current', scope).href;
+/** Other sites on this host keep theirs next to it (user.github.io/blog/, user.github.io/docs/). */
+const OWN = `@${scope.pathname}`;
 const LAST_CHECK = `nuee-last-check:${scope.pathname}`;
 const LAST_TRY = `nuee-last-try:${scope.pathname}`;
 
@@ -126,7 +128,7 @@ function withLoader(bytes) {
 }
 
 async function store(got) {
-  const name = `nuee-site-${got.hash}`;
+  const name = `nuee-site-${got.hash}${OWN}`;
   const site = await caches.open(name);
   for (const file of rooted(got.files)) {
     const ext = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
@@ -135,17 +137,20 @@ async function store(got) {
     const headers = MIME[ext] ? { 'content-type': MIME[ext], 'x-content-type-options': 'nosniff' } : {};
     await site.put(new URL(file.name, scope).href, new Response(html ? withLoader(file.bytes) : file.bytes, { headers }));
   }
-  const before = await currentCache();
+  const before = await current();
   await (await caches.open(META)).put(CURRENT, new Response(JSON.stringify({ cache: name, hash: got.hash })));
   // The version just replaced stays until the next update: a tab may still be reading it.
   for (const old of await caches.keys()) {
-    if (old.startsWith('nuee-site-') && old !== name && old !== before) await caches.delete(old);
+    if (old.startsWith('nuee-site-') && old.endsWith(OWN) && old !== name && old !== before?.cache) await caches.delete(old);
   }
 }
 
-async function currentCache() {
+/** The stored version, unless its files are gone. @returns {Promise<{ cache: string, hash: string } | null>} */
+async function current() {
   const pointer = await (await caches.open(META)).match(CURRENT);
-  return pointer ? (await pointer.json()).cache : null;
+  if (!pointer) return null;
+  const held = await pointer.json();
+  return (await (await caches.open(held.cache)).keys()).length > 0 ? held : null;
 }
 
 /** Where to go when the stored site has no page at this address. */
@@ -169,7 +174,7 @@ async function check(before) {
       throw new Stop(NO_KEEPER);
     });
     const site = await nuee.call('parseLink', { link });
-    if (before === `nuee-site-${site.hash}`) return false;
+    if (before?.hash === site.hash) return false;
     say(`Fetching the site (${Math.ceil((site.size ?? 0) / 1024)} kB) and checking it…`);
     const got = await nuee.call('fetchSite', { link }).catch((e) => {
       throw new Stop(/match|integrity|decrypt/i.test(String(e?.message)) ? BAD_SITE : NO_KEEPER);
@@ -193,10 +198,10 @@ async function main() {
   } catch {
     throw new Stop(BLOCKED);
   }
-  const before = await currentCache();
+  const before = await current();
   if (before && status && navigator.serviceWorker.controller) {
     // The site is stored, yet this address shows the loader: the site has no page here.
-    const pages = await storedPages(before);
+    const pages = await storedPages(before.cache);
     if (pages.length > 0) {
       say('The site has no index.html at this address. Its pages:');
       const list = document.createElement('ul');

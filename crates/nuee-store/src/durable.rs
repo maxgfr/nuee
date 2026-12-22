@@ -359,6 +359,8 @@ pub enum Report {
         member: EndpointId,
         /// Complete blobs it holds.
         complete: Option<Vec<Hash>>,
+        /// The member holds more than one answer can list.
+        truncated: bool,
     },
 }
 
@@ -977,17 +979,6 @@ impl DurabilityManager {
             self.forget(&hash);
         }
 
-        // Forgotten blobs whose copies are all gone.
-        self.state
-            .blobs
-            .retain(|b| b.target > 0 || b.holders.iter().any(|h| h.state != HolderState::Lost));
-        let blobs = &self.state.blobs;
-        self.state.sets.retain(|s| {
-            blobs
-                .iter()
-                .any(|b| b.shard_of.is_some_and(|o| o.set == s.id))
-        });
-
         let present: Vec<EndpointId> = self
             .state
             .members
@@ -995,6 +986,21 @@ impl DurabilityManager {
             .filter(|m| m.present)
             .map(|m| m.id)
             .collect();
+
+        // Forgotten blobs whose copies are all gone. A lost copy may still be on its member's
+        // disk: while that member is there, the blob stays until the copy is released too.
+        self.state.blobs.retain(|b| {
+            b.target > 0
+                || b.holders
+                    .iter()
+                    .any(|h| h.state != HolderState::Lost || present.contains(&h.member))
+        });
+        let blobs = &self.state.blobs;
+        self.state.sets.retain(|s| {
+            blobs
+                .iter()
+                .any(|b| b.shard_of.is_some_and(|o| o.set == s.id))
+        });
 
         for i in 0..self.state.blobs.len() {
             let Some(b) = self.state.blobs.get(i) else {
@@ -1249,9 +1255,15 @@ impl DurabilityManager {
                     Challenged::Unreachable => {}
                 }
             }
-            Report::Probe { member, complete } => {
+            Report::Probe {
+                member,
+                complete,
+                truncated,
+            } => {
+                let mut sent = now;
                 if let Some(m) = self.state.members.iter_mut().find(|m| m.id == member) {
                     m.probing = false;
+                    sent = m.last_probe_ms;
                 }
                 let Some(complete) = complete else {
                     return;
@@ -1272,8 +1284,13 @@ impl DurabilityManager {
                             }
                         } else {
                             h.last_seen_ms = now;
+                            // The list proves nothing about a copy it had no room for, nor
+                            // about one confirmed after it was asked for: the member may have
+                            // answered while it was still storing it.
+                            let listable = !truncated && h.last_challenge_ms < sent;
                             if h.state == HolderState::Holding
                                 && !h.busy
+                                && listable
                                 && !complete.contains(&hash)
                             {
                                 tracing::info!(%member, %hash, "copy lost: no longer listed");
@@ -1332,6 +1349,8 @@ mod io {
     const REPLICATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
     /// Copies a member fetches at once.
     const MAX_PARALLEL_FETCHES: usize = 4;
+    /// Entries one `Pins` answer can carry (fixed by the wire format).
+    const MAX_PINS_LISTED: usize = 256;
 
     /// Name of the tag that keeps a copy held for a storage swarm alive. Separate from the
     /// tags of `pin` and `share`, so releasing a copy never drops the node's own data.
@@ -1934,10 +1953,17 @@ mod io {
                     };
                     Report::Release { member, hash, ok }
                 }
-                Order::Probe { member } => Report::Probe {
-                    member,
-                    complete: list(net, secret, member).await,
-                },
+                Order::Probe { member } => {
+                    let (complete, truncated) = match list(net, secret, member).await {
+                        Some(l) => (Some(l.complete), l.truncated),
+                        None => (None, false),
+                    };
+                    Report::Probe {
+                        member,
+                        complete,
+                        truncated,
+                    }
+                }
                 Order::Challenge { member, hash, size } => {
                     // The pin session re-admits us to the member's blobs for its copies.
                     let outcome = match list(net, secret, member).await {
@@ -2157,11 +2183,11 @@ mod io {
         }
 
         /// The blobs `peer` asked for.
-        fn tracked(&self, peer: &EndpointId) -> BoundedVec<PinInfo, 256> {
+        fn tracked(&self, peer: &EndpointId) -> BoundedVec<PinInfo, MAX_PINS_LISTED> {
             let m = lock(&self.inner.manager);
             let items: Vec<PinInfo> = m
                 .owned(peer)
-                .take(256)
+                .take(MAX_PINS_LISTED)
                 .map(|b| PinInfo {
                     hash: b.hash,
                     size: b.size,
@@ -2206,16 +2232,27 @@ mod io {
         res
     }
 
-    async fn list(net: &Net, secret: &[u8; 16], member: EndpointId) -> Option<Vec<Hash>> {
+    /// What a member answers to `List`.
+    struct Listing {
+        /// Complete blobs it holds.
+        complete: Vec<Hash>,
+        /// The answer is full: the member may hold more.
+        truncated: bool,
+    }
+
+    async fn list(net: &Net, secret: &[u8; 16], member: EndpointId) -> Option<Listing> {
         match exchange(net, secret, member, PinMsg::List).await {
-            Ok(PinMsg::Pins { items }) => Some(
-                items
-                    .as_slice()
-                    .iter()
-                    .filter(|i| i.complete)
-                    .map(|i| i.hash)
-                    .collect(),
-            ),
+            Ok(PinMsg::Pins { items }) => {
+                let items = items.as_slice();
+                Some(Listing {
+                    complete: items
+                        .iter()
+                        .filter(|i| i.complete)
+                        .map(|i| i.hash)
+                        .collect(),
+                    truncated: items.len() >= MAX_PINS_LISTED,
+                })
+            }
             Ok(other) => {
                 tracing::debug!(%member, "unexpected answer to a list: {other:?}");
                 None
@@ -2849,12 +2886,12 @@ mod io {
             self.held().contains(hash)
         }
 
-        async fn pins(&self) -> BoundedVec<PinInfo, 256> {
+        async fn pins(&self) -> BoundedVec<PinInfo, MAX_PINS_LISTED> {
             let entries: Vec<(Hash, u64)> = lock(&self.inner.registry)
                 .list()
                 .iter()
                 .filter_map(|e| e.hash().ok().map(|h| (h, e.size)))
-                .take(256)
+                .take(MAX_PINS_LISTED)
                 .collect();
             let mut items = Vec::with_capacity(entries.len());
             for (hash, size) in entries {

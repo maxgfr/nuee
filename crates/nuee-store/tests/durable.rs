@@ -662,7 +662,14 @@ fn plan_replaces_absent_and_failed_holders() {
             match o {
                 Order::Probe { member } => {
                     let complete = (member != first[0]).then(|| vec![H]);
-                    m.apply(now, Report::Probe { member, complete });
+                    m.apply(
+                        now,
+                        Report::Probe {
+                            member,
+                            complete,
+                            truncated: false,
+                        },
+                    );
                 }
                 Order::Challenge { member, hash, .. } => {
                     let outcome = if member == first[0] {
@@ -746,7 +753,14 @@ fn a_lost_copy_is_kept_until_the_target_is_met_again() {
             match o {
                 Order::Probe { member } => {
                     let complete = (member != away).then(|| vec![H]);
-                    m.apply(now, Report::Probe { member, complete });
+                    m.apply(
+                        now,
+                        Report::Probe {
+                            member,
+                            complete,
+                            truncated: false,
+                        },
+                    );
                 }
                 Order::Challenge { member, hash, .. } => {
                     let outcome = if member == away {
@@ -790,6 +804,7 @@ fn a_lost_copy_is_kept_until_the_target_is_met_again() {
         Report::Probe {
             member: away,
             complete: Some(vec![H]),
+            truncated: false,
         },
     );
     assert_eq!(lost(&m), Some(HolderState::Holding));
@@ -804,6 +819,111 @@ fn a_lost_copy_is_kept_until_the_target_is_met_again() {
     assert!(releases_of(&orders).is_empty());
     assert!(replicate_targets(&orders).is_empty());
     assert_eq!(m.blob(&H).map(|b| b.holding().len()), Some(2));
+}
+
+/// The copy ordered on the only member, with the probe sent along with the order still
+/// unanswered when the copy is confirmed.
+fn confirmed_during_a_probe() -> (DurabilityManager, EndpointId) {
+    let mut m = manager(1);
+    m.request(H, 1000, Vec::new(), [1; 16], 1).expect("request");
+    let orders = m.plan(1_000);
+    let member = id(1);
+    assert_eq!(replicate_targets(&orders), vec![member]);
+    assert!(orders.contains(&Order::Probe { member }), "{orders:?}");
+    done_all(&mut m, 1_050, &orders, H);
+    (m, member)
+}
+
+#[test]
+fn a_list_older_than_the_copy_does_not_lose_it() {
+    // The member listed its copies while it was still fetching this one.
+    let (mut m, member) = confirmed_during_a_probe();
+    let missing = Report::Probe {
+        member,
+        complete: Some(Vec::new()),
+        truncated: false,
+    };
+    m.apply(1_060, missing.clone());
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(vec![member]));
+
+    // The next probe was sent after the copy was stored: this time the copy is gone.
+    let orders = m.plan(1_300);
+    assert!(orders.contains(&Order::Probe { member }), "{orders:?}");
+    m.apply(1_310, missing);
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(Vec::new()));
+}
+
+#[test]
+fn a_list_cut_at_its_limit_does_not_lose_the_rest() {
+    let (mut m, member) = confirmed_during_a_probe();
+    m.apply(
+        1_060,
+        Report::Probe {
+            member,
+            complete: None,
+            truncated: false,
+        },
+    );
+    assert!(m.plan(1_300).contains(&Order::Probe { member }));
+    m.apply(
+        1_310,
+        Report::Probe {
+            member,
+            complete: Some(vec![Hash([1; 32])]),
+            truncated: true,
+        },
+    );
+    assert_eq!(m.blob(&H).map(|b| b.holding()), Some(vec![member]));
+}
+
+#[test]
+fn a_lost_copy_is_released_with_its_blob() {
+    // The only holder no longer lists the copy (its store was busy, say), then the sharer
+    // releases the blob: the holder is still there and may still have the data.
+    let (mut m, member) = confirmed_during_a_probe();
+    m.plan(1_300);
+    m.apply(
+        1_310,
+        Report::Probe {
+            member,
+            complete: Some(Vec::new()),
+            truncated: false,
+        },
+    );
+    m.forget(&H);
+    assert_eq!(releases_of(&m.plan(1_320)), vec![member]);
+    m.apply(
+        1_330,
+        Report::Release {
+            member,
+            hash: H,
+            ok: true,
+        },
+    );
+    m.plan(1_340);
+    assert!(m.blob(&H).is_none());
+
+    // A holder that is gone is not waited for.
+    let (mut m, member) = confirmed_during_a_probe();
+    m.member_left(&member);
+    m.forget(&H);
+    let mut now = 1_100;
+    while m.blob(&H).is_some() {
+        now += 100;
+        assert!(now < 5_000, "{:?}", m.blob(&H));
+        for o in m.plan(now) {
+            if let Order::Release { member, hash } = o {
+                m.apply(
+                    now,
+                    Report::Release {
+                        member,
+                        hash,
+                        ok: false,
+                    },
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -835,6 +955,7 @@ fn a_failed_copy_is_released_only_once_replaced() {
         Report::Probe {
             member: holder,
             complete: Some(vec![H]),
+            truncated: false,
         },
     );
     assert_eq!(m.blob(&H).map(|b| b.holding()), Some(Vec::new()));
@@ -893,6 +1014,7 @@ fn a_returning_holder_is_kept_and_its_pending_replacement_released() {
                     Report::Probe {
                         member,
                         complete: None,
+                        truncated: false,
                     },
                 ),
                 _ => {}
@@ -910,6 +1032,7 @@ fn a_returning_holder_is_kept_and_its_pending_replacement_released() {
         Report::Probe {
             member: back,
             complete: Some(vec![H]),
+            truncated: false,
         },
     );
     let state = |m: &DurabilityManager, who: EndpointId| {

@@ -471,10 +471,15 @@ pub fn command() -> clap::Command {
 /// resolver's warnings about unparsable system nameservers (link-local addresses on macOS) are
 /// hidden, and so are incoming connections an endpoint ignores because their handshake failed
 /// (a peer that dialled another key at this address, common with several endpoints on one
-/// machine): both are harmless and read as errors. `-v` shows them.
+/// machine): both are harmless and read as errors. So is the relay transport finding its queue
+/// closed: iroh stops the relay tasks a moment before the socket that polls them, so an endpoint
+/// closed properly may still log it (n0-computer/iroh#3749). `-v` shows them.
 fn default_log_filter(verbose: u8) -> &'static str {
     match verbose {
-        0 => "warn,n0_dns_resolver=error,iroh::protocol=error",
+        0 => {
+            "warn,n0_dns_resolver=error,iroh::protocol=error,\
+             iroh::socket::transports::relay=off,iroh::socket::transports::relay::actor=warn"
+        }
         1 => "info,nuee=debug",
         2 => "debug",
         _ => "trace",
@@ -548,15 +553,26 @@ mod tests {
     use super::default_log_filter;
 
     #[test]
-    fn default_verbosity_hides_harmless_warnings() {
-        assert_eq!(
-            default_log_filter(0),
-            "warn,n0_dns_resolver=error,iroh::protocol=error"
-        );
-        assert!(
-            tracing_subscriber::EnvFilter::try_new(default_log_filter(0)).is_ok(),
-            "the default filter parses"
-        );
+    fn default_verbosity_hides_harmless_messages_only() {
+        let log = tempfile::NamedTempFile::new().expect("file");
+        let filter = tracing_subscriber::EnvFilter::try_new(default_log_filter(0));
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(filter.expect("the default filter parses"))
+            .with_writer(log.reopen().expect("reopen"))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "n0_dns_resolver", "hidden");
+            tracing::warn!(target: "iroh::protocol", "hidden");
+            tracing::error!(target: "iroh::socket::transports::relay", "hidden");
+            tracing::warn!(target: "iroh::socket::transports::relay::actor", "relay lost");
+            tracing::error!(target: "iroh::socket", "endpoint dropped");
+            tracing::warn!("ours");
+        });
+        let text = std::fs::read_to_string(log.path()).expect("log");
+        assert!(!text.contains("hidden"), "{text}");
+        for kept in ["relay lost", "endpoint dropped", "ours"] {
+            assert!(text.contains(kept), "{kept} is missing: {text}");
+        }
         assert_eq!(default_log_filter(1), "info,nuee=debug");
         assert_eq!(default_log_filter(2), "debug");
         assert_eq!(default_log_filter(5), "trace");

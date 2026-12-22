@@ -83,6 +83,8 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     Ok(a) => a,
                     Err(e) => {
                         tracing::warn!("accept failed: {e}");
+                        // Out of file descriptors, say: the next try would fail at once too.
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                         continue;
                     }
                 };

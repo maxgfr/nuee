@@ -130,6 +130,17 @@ fn plan(path: &Path) -> anyhow::Result<(JobToml, Common, Vec<Entry>, Vec<u8>)> {
     if job.sweep.len() > MAX_JOBS {
         return Err(usage(format!("at most {MAX_JOBS} [[sweep]] entries")));
     }
+    // Each entry writes to a folder named after it, on a disk that may ignore case.
+    let mut folders = BTreeMap::new();
+    for s in &job.sweep {
+        let folder = run::file_name(&s.name).to_lowercase();
+        if let Some(first) = folders.insert(folder, &s.name) {
+            return Err(usage(format!(
+                "sweep entries `{first}` and `{}` would write to the same folder; rename one",
+                s.name
+            )));
+        }
+    }
     if job.output.as_ref().is_some_and(|o| o.merge.is_some()) {
         return Err(usage(
             "`output.merge` does not apply to sweeps (each entry has its own output)",
@@ -452,4 +463,31 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         ));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_that_would_share_a_folder_are_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let sweep = |first: &str, second: &str| {
+            let path = dir.path().join("sweep.toml");
+            let rev = "0".repeat(40);
+            let text = format!(
+                "name = \"s\"\nkind = \"exec\"\n[exec]\nrepo = \"https://example.org/a/b\"\n\
+                 rev = \"{rev}\"\nargv = [\"true\"]\ntimeout = \"1m\"\n\
+                 [[sweep]]\nname = \"{first}\"\n[[sweep]]\nname = \"{second}\"\n"
+            );
+            std::fs::write(&path, text).expect("write");
+            plan(&path).map(|(_, _, entries, _)| entries.len())
+        };
+        assert_eq!(sweep("lr=0.1", "lr=0.2").expect("two folders"), 2);
+        for (first, second) in [("lr=0.1", "lr 0.1"), ("Fast", "fast")] {
+            let refused = sweep(first, second).expect_err("one folder");
+            assert_eq!(crate::code_of(&refused), exit::USAGE);
+            assert!(refused.to_string().contains(second), "{refused}");
+        }
+    }
 }

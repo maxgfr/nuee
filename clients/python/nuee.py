@@ -32,7 +32,9 @@ class Group:
         self.binary = binary
         self.key = key
 
-    def _run(self, argv, tolerate_failure=False):
+    def _run(self, argv, results=None):
+        """The events of a command. A failure raises, unless the command reported all of its
+        `results` (an event name and how many): a failing build is one of them."""
         env = None
         if self.key is not None:
             import os
@@ -52,8 +54,17 @@ class Group:
                 events.append(json.loads(line))
             except ValueError:
                 continue
-        if done.returncode != 0 and not tolerate_failure:
-            raise NueeError(done.stderr.strip() or "nuee failed", done.returncode, events)
+        if results is None:
+            complete = done.returncode == 0
+        else:
+            name, count = results
+            complete = sum(e.get("event") == name for e in events) == count
+        if not complete:
+            raise NueeError(
+                done.stderr.strip() or f"nuee {argv[0]} gave no result",
+                done.returncode or 1,
+                events,
+            )
         return events
 
     @staticmethod
@@ -90,11 +101,7 @@ class Group:
         argv = ["build", "--on", "-", *self._options(rev, out, fresh, timeout)]
         for path in keep:
             argv += ["--keep", path]
-        events = self._run([*argv, "--", command], tolerate_failure=True)
-        result = self._event(events, "build")
-        if result is None:
-            raise NueeError("the build gave no result", 1, events)
-        return result
+        return self._event(self._run([*argv, "--", command], ("build", 1)), "build")
 
     def shard(
         self,
@@ -107,11 +114,8 @@ class Group:
     ) -> list:
         """Cuts `command` ({i}, {n}) across the group. Returns one result per shard."""
         argv = ["shard", str(shards), "--on", "-", *self._options(rev, out, fresh, timeout)]
-        events = self._run([*argv, "--", command], tolerate_failure=True)
-        results = [e for e in events if e.get("event") == "shard"]
-        if len(results) != shards:
-            raise NueeError("not every shard gave a result", 1, events)
-        return results
+        events = self._run([*argv, "--", command], ("shard", shards))
+        return [e for e in events if e.get("event") == "shard"]
 
     def files(self) -> dict:
         """What the group keeps: `{"files": [...], "sites": [...]}`."""

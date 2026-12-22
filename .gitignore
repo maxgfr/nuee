@@ -10,3 +10,4 @@ fuzz/coverage/
 .impeccable/
 .DS_Store
 examples/app/dist/
+__pycache__/

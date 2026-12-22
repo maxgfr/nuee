@@ -16,6 +16,9 @@ link = sys.stdin.read()
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"argv": argv, "link": link, "key": os.environ.get("NUEE_KEY")}) + "\n")
 verb = argv[1]
+if verb in ("build", "shard") and "unreachable" in argv[-1]:
+    print("no machine of the group answered", file=sys.stderr)
+    sys.exit(3)
 if verb == "build":
     failing = "bad" in argv[-1]
     print("not json")
@@ -64,6 +67,16 @@ class ClientTest(unittest.TestCase):
 
     def test_every_shard_comes_back(self):
         self.assertEqual(len(self.group.shard(3, "t {i}/{n}")), 3)
+
+    def test_a_run_that_never_started_says_why(self):
+        for call in (
+            lambda: self.group.build("make unreachable"),
+            lambda: self.group.shard(2, "t {i}/{n} unreachable"),
+        ):
+            with self.assertRaises(NueeError) as caught:
+                call()
+            self.assertEqual(caught.exception.code, 3)
+            self.assertIn("no machine", str(caught.exception))
 
     def test_a_network_failure_raises(self):
         with self.assertRaises(NueeError) as caught:

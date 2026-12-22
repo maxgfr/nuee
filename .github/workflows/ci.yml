@@ -34,11 +34,11 @@ jobs:
       # Nightly only drives `cargo +nightly fuzz`; rust-toolchain.toml keeps the pinned stable.
       # Only in the fuzz job: rust-cache hashes every installed toolchain, so a nightly that
       # changes daily would give the cache a new key, and an empty cache, every day.
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: matrix.stage == 'fuzz'
         with:
           toolchain: nightly
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
@@ -50,7 +50,7 @@ jobs:
         with:
           key: ${{ matrix.stage == 'static' && 'static' || 'build' }}
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.stage == 'static' || matrix.stage == 'test') }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.stage == 'static' || startsWith(matrix.stage, 'e2e')
         with:
           node-version: '24'
@@ -85,7 +85,7 @@ jobs:
             echo "CC_wasm32_unknown_unknown=$llvm_prefix/bin/clang"
             echo "AR_wasm32_unknown_unknown=$llvm_prefix/bin/llvm-ar"
           } >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         if: matrix.stage != 'test'
         with:
           tool: ${{ matrix.stage == 'fuzz' && 'cargo-fuzz@0.13.2' || matrix.stage == 'static' && 'wasm-bindgen@0.2.128,wasm-pack@0.15.0,cargo-deny@0.20.2,cargo-audit@0.22.2,shellcheck@0.11.0' || 'wasm-bindgen@0.2.128,wasm-pack@0.15.0' }}
@@ -140,7 +140,7 @@ jobs:
       TEST_COMMAND: test {i} -le {n}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
@@ -207,7 +207,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown

@@ -64,6 +64,10 @@ updates:
       # analyses the join, file, run and share pages, so the a11y-firefox tests fail.
       - dependency-name: '@playwright/test'
         versions: ['1.65.x']
+      # The test worker of Playwright 1.66.1 does not start: "createCallIdGenerator is not a
+      # function" in playwright/lib/worker/workerProcessEntry.js.
+      - dependency-name: '@playwright/test'
+        versions: ['1.66.x']
   # The example app a group builds in the docs: its build has to keep working.
   - package-ecosystem: npm
     directory: /examples/app

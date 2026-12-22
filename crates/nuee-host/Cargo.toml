@@ -27,5 +27,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "ne
 serde = { workspace = true, features = ["derive"] }
 postcard = { workspace = true, features = ["use-std"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["resource"] }
+
 [lints]
 workspace = true

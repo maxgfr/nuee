@@ -501,7 +501,7 @@ fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     init_logs(cli.global.verbose);
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_err()
     {

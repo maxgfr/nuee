@@ -48,7 +48,7 @@ tempfile = { workspace = true }
 bytes = { workspace = true }
 iroh-blobs = { workspace = true }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
-rustls = { workspace = true, features = ["ring", "std"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }

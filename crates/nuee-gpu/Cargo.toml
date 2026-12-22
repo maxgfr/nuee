@@ -39,7 +39,7 @@ candle-nn = { workspace = true, optional = true }
 candle-transformers = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true, features = ["fancy-regex"] }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json", "http2", "stream"] }
-rustls = { workspace = true, optional = true, features = ["ring", "std"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std"] }
 tokio = { workspace = true, optional = true, features = ["rt", "macros", "time", "sync"] }
 safetensors = { workspace = true, optional = true }
 serde_json = { workspace = true }

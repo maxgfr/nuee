@@ -385,7 +385,7 @@ mod endpoint {
                 root.truncate(root.len() - 3);
             }
             if rustls::crypto::CryptoProvider::get_default().is_none()
-                && rustls::crypto::ring::default_provider()
+                && rustls::crypto::aws_lc_rs::default_provider()
                     .install_default()
                     .is_err()
             {

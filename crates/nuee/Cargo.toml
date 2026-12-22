@@ -32,8 +32,8 @@ nuee-gpu = { workspace = true, features = ["native"] }
 nuee-store = { workspace = true }
 nuee-train = { workspace = true }
 nuee-host = { workspace = true }
-iroh = { workspace = true, features = ["tls-ring", "metrics", "portmapper", "fast-apple-datapath"] }
-iroh-relay = { workspace = true, features = ["server", "tls-ring", "metrics"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem", "metrics", "portmapper", "fast-apple-datapath"] }
+iroh-relay = { workspace = true, features = ["server", "tls-ring-ml-kem", "metrics"] }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 anyhow = { workspace = true }

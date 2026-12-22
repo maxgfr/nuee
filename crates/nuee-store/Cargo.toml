@@ -26,14 +26,14 @@ n0-future = { workspace = true }
 reed-solomon-simd = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-iroh = { workspace = true, features = ["tls-ring", "metrics", "portmapper", "fast-apple-datapath"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem", "metrics", "portmapper", "fast-apple-datapath"] }
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 bao-tree = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 tempfile = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-iroh = { workspace = true, features = ["tls-ring"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem"] }
 iroh-blobs = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 getrandom02 = { workspace = true, features = ["js"] }

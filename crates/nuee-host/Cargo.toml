@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 nuee-proto = { workspace = true }
 nuee-net = { workspace = true }
-iroh = { workspace = true, features = ["tls-ring", "metrics", "portmapper", "fast-apple-datapath"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem", "metrics", "portmapper", "fast-apple-datapath"] }
 tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt", "sync"] }
 hyper = { workspace = true, features = ["server", "client", "http1"] }
 bytes = { workspace = true }

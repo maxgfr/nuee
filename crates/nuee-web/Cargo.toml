@@ -30,7 +30,7 @@ js-sys = { workspace = true }
 web-sys = { workspace = true, features = ["console", "Worker", "DedicatedWorkerGlobalScope", "MessageEvent", "Blob", "BlobPropertyBag", "File", "Url"] }
 serde-wasm-bindgen = { workspace = true }
 console_error_panic_hook = { workspace = true }
-iroh = { workspace = true, features = ["tls-ring"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem"] }
 iroh-blobs = { workspace = true }
 getrandom02 = { workspace = true, features = ["js"] }
 getrandom03 = { workspace = true, features = ["wasm_js"] }

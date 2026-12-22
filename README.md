@@ -249,10 +249,16 @@ air-gapped machines and for tests; the commit is checked the same way.
   P-384 signatures (both components must verify). Admission proofs are pqbox HMAC-SHA-256,
   derived keys pqbox HKDF-SHA-256, content hashes BLAKE3. Neither pqbox nor its post-quantum
   dependencies have been independently audited.
-- **What stays classical.** The transport is iroh: endpoint identities are Ed25519 keys and
-  connections are QUIC with TLS 1.3, both imposed by iroh and not post-quantum. Browser lanes
-  use WebRTC DTLS. File contents, manifests, results, rosters and delegations are protected by
-  pqbox on top of that transport, end to end.
+- **The transport is hybrid post-quantum between up-to-date nodes.** Connections are iroh's QUIC
+  with TLS 1.3 and prefer the X25519MLKEM768 key exchange, so recorded traffic stays closed to a
+  future quantum computer. With a node of 0.10.x or earlier, the connection falls back to an
+  elliptic curve alone and loses that protection: update both ends.
+- **What pqbox adds on top.** Shared files are encrypted end to end; manifests, results, rosters
+  and delegations are signed, not encrypted. Job inputs and results, exposed services and the
+  links a group or an anchor hands out (with the keys of the files they open) are protected by
+  the connection alone.
+- **What stays classical.** Endpoint identities are Ed25519 keys, imposed by iroh, and the
+  optional browser lanes, which carry results, use WebRTC DTLS.
 - **The link is the capability.** A job link carries the coordinator's public key and the
   fingerprint of its signing key, its relay and a 16-byte secret. Anyone holding the link can
   join; treat it like a password. Links can be read from stdin (`-`) so they do not end up in

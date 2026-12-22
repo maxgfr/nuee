@@ -288,11 +288,12 @@ the network are out of scope.
 
 ### 4.6 Eavesdropping
 
-Mitigations: iroh QUIC is end-to-end encrypted, including through relays; WebRTC data channels
-use DTLS; shared files are encrypted with pqbox (`pqbox-max`: ML-KEM-1024 + ECDH P-384 hybrid
-key encapsulation, XChaCha20-Poly1305) before leaving the sharer, so pinners and relays only see
-ciphertext, and that ciphertext is meant to stay confidential against a future quantum computer
-("harvest now, decrypt later"). *iroh, `nuee-store::crypt`, `nuee-net::rtc`.*
+Mitigations: iroh QUIC is end-to-end encrypted, including through relays, with a hybrid
+post-quantum key exchange between up-to-date nodes (4.17); WebRTC data channels use DTLS; shared
+files are encrypted with pqbox (`pqbox-max`: ML-KEM-1024 + ECDH P-384 hybrid key encapsulation,
+XChaCha20-Poly1305) before leaving the sharer, so pinners and relays only see ciphertext, and that
+ciphertext is meant to stay confidential against a future quantum computer ("harvest now, decrypt
+later"). *iroh, `nuee-store::crypt`, `nuee-net::rtc`.*
 
 Residual risk: **relay operators see IP addresses and connection metadata**; **WebRTC, when a
 presenter enables it, exposes the IP addresses of the presenter and of each participant who
@@ -536,13 +537,49 @@ The hybrid constructions hold as long as either half holds: a break of ML-KEM or
 of P-384 alone (for example by a quantum computer), is not enough. No password-derived key is
 used.
 
-What stays classical, because the protocols impose it: the iroh transport (Ed25519 endpoint
-identities, QUIC with TLS 1.3 and X25519 key exchange, relays) and WebRTC DTLS. An attacker who
-breaks those can observe metadata and the traffic of jobs, but not read shared files (sealed
-end to end with pqbox) nor forge results, manifests or rosters (all signed with `pqbox-max`
-keys). Endpoint ids are therefore still Ed25519 public keys; links name the coordinator's or
-group's `pqbox-max` key next to them. The web app's own SHA-256 checks of downloaded model files
-(WebCrypto, against pinned digests) involve no key.
+The iroh transport is QUIC with TLS 1.3. Its key exchange is X25519MLKEM768 (ML-KEM-768 with
+X25519) between two up-to-date nodes, and an elliptic curve alone (X25519 or P-384) when either
+end is 0.10.x or earlier. *`nuee-net/tests/key_exchange.rs`.* An attacker on the path cannot force
+the fallback: both ends sign the whole handshake, offers included, so forging one takes breaking
+Ed25519 while the handshake runs.
+
+What protects each kind of data. "Connection" is that key exchange for confidentiality, and the
+two Ed25519 identities for authenticity:
+
+| Data | Confidentiality | Authenticity |
+|---|---|---|
+| Shared files and sites | pqbox encryption, under the key in the link | the link: it names the BLAKE3 hash of the ciphertext, and every chunk is authenticated |
+| Modules and assets | connection | their hashes, in the manifest signed with `pqbox-max` |
+| Job inputs | connection | connection |
+| Results | connection (DTLS on a WebRTC lane) | the worker's `pqbox-max` signature, by the key it announced over the connection when it joined |
+| Manifests, rosters, delegations | connection | `pqbox-max` signature |
+| Other control messages (leases, cancellations, pin orders, group and anchor API) | connection | connection |
+| Exposed services and consoles | connection | connection |
+
+| Connection between | Key exchange | Confidential against a later quantum computer |
+|---|---|---|
+| two nodes of 0.10.x or earlier | X25519 or P-384 | no |
+| an up-to-date node and one of 0.10.x or earlier | X25519 or P-384 (v0.10.5: P-384) | no |
+| two up-to-date nodes | X25519MLKEM768 | yes |
+
+The group and anchor API carries links, **with the secrets in them: the keys of a group's files, of
+sites and of result bundles, the secrets of services and of the anchor's swarm**. Those files are
+then only as confidential as the connections their links went through.
+
+Someone who recorded such a connection made without the hybrid (any with 0.10.x or earlier)
+could read all of that with a future quantum computer, and then open the files those links name if
+they also recorded or fetched the ciphertext. A file whose link was only passed by hand stays
+sealed. Traffic recorded before an update cannot be protected afterwards: share again, under new
+links, what must stay secret. Admission secrets themselves are never sent when joining, only an
+HMAC of them.
+
+What stays classical, because the protocols impose it: Ed25519 endpoint identities and WebRTC
+DTLS, which carries results on the optional browser lanes. An attacker who breaks Ed25519 can
+impersonate an endpoint from then on, and answer with a signing key of its own in place of a
+worker that joins through it. It cannot forge manifests or rosters, signed with `pqbox-max` keys
+that the links name, nor read past hybrid connections. Endpoint ids are therefore still Ed25519
+public keys; links name the coordinator's or group's `pqbox-max` key next to them. The web app's
+own SHA-256 checks of downloaded model files (WebCrypto, against pinned digests) involve no key.
 
 ## 5. Release rule
 

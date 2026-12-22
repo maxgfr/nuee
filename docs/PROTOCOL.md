@@ -12,8 +12,13 @@ outside postcard (framing, signed messages, envelopes) have the byte order given
 
 Every peer is an iroh endpoint. Its identity (`EndpointId`) is an Ed25519 public key; connections
 are QUIC with TLS 1.3 where both sides authenticate with their key, so the remote identity of a
-connection is known before the first byte of application data. Both are imposed by iroh and are
-classical cryptography.
+connection is known before the first byte of application data.
+
+The key exchange is negotiated by TLS. A node offers the hybrid X25519MLKEM768 (ML-KEM-768 with
+X25519) first, then the elliptic curves P-384, X25519 and P-256, so two up-to-date nodes always
+use the hybrid. Nodes up to 0.10.x only know the curves and still connect, without post-quantum
+confidentiality. The choice is covered by the handshake's signatures: someone on the path cannot
+remove the hybrid offer without the handshake failing. Identities stay Ed25519, imposed by iroh.
 
 Everything nuee itself encrypts or signs goes through [pqbox](https://github.com/maxgfr/pqbox)
 with its default suite `pqbox-max`, on top of that transport:

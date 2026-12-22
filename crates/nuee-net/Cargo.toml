@@ -25,12 +25,17 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-iroh = { workspace = true, features = ["tls-ring", "metrics", "portmapper", "fast-apple-datapath"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem", "metrics", "portmapper", "fast-apple-datapath"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-iroh = { workspace = true, features = ["tls-ring"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem"] }
 tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+iroh-relay = { workspace = true, features = ["tls-ring-ml-kem"] }
+noq = { workspace = true, features = ["rustls"] }
+rustls = { workspace = true }
 
 [lints]
 workspace = true

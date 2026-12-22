@@ -364,6 +364,9 @@ impl StoreHub {
         crate::ensure_private_dir(&blobs)?;
         let mut opts = iroh_blobs::store::fs::options::Options::new(&blobs);
         opts.gc = Some(gc_config(cfg.gc_interval));
+        // An anchor records work as done once `sync_db` returns: the files must be on the
+        // disk by then, which the default level does not promise after a power loss.
+        opts.crash_consistency = iroh_blobs::store::fs::options::CrashConsistency::PowerLoss;
         let fs = iroh_blobs::store::fs::FsStore::load_with_opts(blobs.join("blobs.db"), opts)
             .await
             .map_err(|e| StoreError::Store(e.to_string()))?;

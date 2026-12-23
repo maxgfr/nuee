@@ -671,6 +671,14 @@ mod native {
         for c in checks {
             c?;
         }
+        let Some(submission) = submission else {
+            let why = if lost.load(Ordering::SeqCst) {
+                "the GPU device was lost"
+            } else {
+                "the GPU did not start the work"
+            };
+            return Err(GpuError::new(FailKind::Trap, why));
+        };
 
         let mapped: Arc<Mutex<Vec<MapState>>> = Arc::new(Mutex::new(vec![None; staging.len()]));
         for (k, (_, stage)) in staging.iter().enumerate() {

@@ -43,21 +43,27 @@ if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
   args+=(--fresh)
 fi
 out=${NUEE_ACTION_OUT:-nuee-out}
+case "$out" in
+  *$'\n'* | -*) echo "::error::out: expected the path of one folder" >&2; exit 1 ;;
+esac
 mkdir -p "$out"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "out=$out" >>"$GITHUB_OUTPUT"
 fi
 
+# The folder may hold files of the repository or of an earlier step: only what is written from here
+# on belongs to this run.
+touch "$state/start"
 status=0
 if [ -n "${NUEE_SHARDS:-}" ]; then
   printf '%s' "$NUEE_GROUP" | "$nuee" shard "$NUEE_SHARDS" "${args[@]}" --out "$out" -- "$NUEE_COMMAND" || status=$?
-  find "$out" -name task-0.bin >"$state/logs"
+  find "$out" -type f -path '*/shard-*-of-*/task-0.bin' -newer "$state/start" | sort >"$state/logs"
 else
   while IFS= read -r path; do
     if [ -n "$path" ]; then args+=(--keep "$path"); fi
   done <<<"${NUEE_KEEP:-}"
   printf '%s' "$NUEE_GROUP" | "$nuee" build "${args[@]}" --out "$out" -- "$NUEE_COMMAND" || status=$?
-  echo "$out/nuee-build.log" >"$state/logs"
+  find "$out/nuee-build.log" -type f -newer "$state/start" >"$state/logs" 2>/dev/null || true
 fi
 
 # The logs of what failed, where the person reading the run will look.

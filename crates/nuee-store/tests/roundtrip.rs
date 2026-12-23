@@ -641,3 +641,23 @@ async fn memory_store_is_capped() {
     let res = hub.add_bytes(bytes::Bytes::from(vec![2u8; 600])).await;
     assert!(matches!(res, Err(StoreError::TooLarge { .. })), "{res:?}");
 }
+
+/// Only what is created here is made private: `/tmp` or a shared folder stays as it was.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_exists_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().expect("dir");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).expect("create");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
+    nuee_store::ensure_private_dir(&shared).expect("already there");
+    assert_eq!(mode(&shared), 0o755);
+    let made = shared.join("made");
+    nuee_store::ensure_private_dir(&made).expect("created");
+    assert_eq!(mode(&made), 0o700);
+    assert_eq!(mode(&shared), 0o755);
+    nuee_store::ensure_private_dir(std::path::Path::new("")).expect("the current directory");
+}

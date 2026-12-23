@@ -880,6 +880,62 @@ fn a_name_that_holds_a_command_is_refused() {
     assert_eq!(roster_bytes(&owner), before, "the roster did not change");
 }
 
+/// Whatever stops `group host`, the group is not left with a keeper nobody can start.
+#[test]
+fn a_host_folder_that_cannot_be_written_leaves_the_group_as_it_was() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let owner = Node::new();
+    let link = new_group(&owner, &relay);
+    let before = roster_bytes(&owner);
+
+    std::fs::write(owner.path().join("file"), "x").expect("file");
+    for out in ["file", "file/server"] {
+        let mut host = owner.with_relay(&relay);
+        host.args(["group", "host", &link, "-o", out]);
+        let (status, events) = finish(host);
+        assert!(!status.success(), "{out}: {events:?}");
+        assert_eq!(roster_bytes(&owner), before, "{out}: the roster changed");
+    }
+
+    // A folder in a shared place: only the new folder is private.
+    let shared = owner.path().join("shared");
+    std::fs::create_dir(&shared).expect("shared");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let mode = |p: &Path| std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
+    let mut host = owner.with_relay(&relay);
+    host.args(["group", "host", &link, "-o", "shared/server"]);
+    let (status, events) = finish(host);
+    assert!(status.success(), "group host failed: {events:?}");
+    assert_eq!(named(&events, "host")["revision"], 2);
+    assert_eq!(mode(&shared), 0o755, "someone else's directory");
+    assert_eq!(mode(&shared.join("server")), 0o700);
+}
+
+/// The command of the documentation, with a folder in the current directory.
+#[test]
+fn a_host_folder_can_be_relative() {
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let owner = Node::new();
+    let link = new_group(&owner, &relay);
+    let mut host = owner.with_relay(&relay);
+    host.args(["group", "host", &link, "-o", "nuee-server"]);
+    let (status, events) = finish(host);
+    assert!(status.success(), "group host failed: {events:?}");
+    assert_eq!(named(&events, "host")["revision"], 2);
+    for file in ["install.sh", "cloud-init.yaml", "README.txt"] {
+        assert!(owner.path().join("nuee-server").join(file).is_file());
+    }
+    let left: Vec<_> = std::fs::read_dir(owner.path().join("data/groups"))
+        .expect("groups")
+        .flat_map(|g| std::fs::read_dir(g.expect("group").path()).expect("files"))
+        .map(|f| f.expect("file").file_name())
+        .collect();
+    assert_eq!(left, ["roster.bin"], "nothing staged is left");
+}
+
 /// `group host` adds a keeper whose key is only in the files it writes: a machine given that
 /// key by the install script joins as that keeper, and `group status` shows it on line.
 #[test]

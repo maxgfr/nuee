@@ -373,6 +373,9 @@ Mitigations:
   with `O_EXCL` and mode 0600 in a 0700 directory; nothing secret is written to browser storage.
   *`crates/nuee/src/config.rs` (`write_exclusive`, `make_private_dir`), `link_arg` in
   `crates/nuee/src/main.rs`; browser keys are per tab and in memory only (`nuee-web`).*
+- Directories that nuee creates are 0700. One that is already there keeps its permissions: make a
+  data or configuration directory private before pointing nuee at it.
+  *`ensure_private_dir` in `crates/nuee-store/src/lib.rs`.*
 - The anchor's admin secret is a file created 0600 (`--admin-secret-file`); admin requests are
   proved with it over `nuee/http/0`, wrong ones get 403 and repeated failures 429.
   *`crates/nuee/src/cmd/serve.rs`.*

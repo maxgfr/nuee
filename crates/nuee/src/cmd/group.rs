@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use iroh::RelayUrl;
 use nuee_exec::RepoRule;
 use nuee_net::{Net, RelayChoice};
@@ -922,6 +923,31 @@ async fn change_roster(
     ctx: &Ctx,
     change: impl FnOnce(&mut Vec<Member>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Roster> {
+    propose_roster(link, ctx, change).await?.keep()
+}
+
+/// A roster the group took, written next to the current one of this machine.
+struct Proposed {
+    roster: Roster,
+    staged: PathBuf,
+    path: PathBuf,
+}
+
+impl Proposed {
+    fn keep(self) -> anyhow::Result<Roster> {
+        std::fs::rename(&self.staged, &self.path)
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(self.roster)
+    }
+}
+
+/// The part of [`change_roster`] that can fail: after an error the roster is what it was, here
+/// and on the coordinating keeper.
+async fn propose_roster(
+    link: &GroupLink,
+    ctx: &Ctx,
+    change: impl FnOnce(&mut Vec<Member>) -> anyhow::Result<()>,
+) -> anyhow::Result<Proposed> {
     let key = owner_key(ctx, &link.group)?;
     let (_, current) = load_roster(ctx, &link.group)?
         .ok_or_else(|| fail(exit::ERROR, "this machine has no copy of the roster"))?;
@@ -942,7 +968,12 @@ async fn change_roster(
         .await?
         .unwrap_or_else(|| current.keepers()[0].id);
     let target = service_link(link, leader, &group_relay(link).unwrap_or_default())?;
-    let body = json!({ "roster": serve::hex(&nuee_proto::encode(&signed)?) });
+    let bytes = nuee_proto::encode(&signed)?;
+    let body = json!({ "roster": serve::hex(&bytes) });
+    // On the disk before the group hears of it: only a rename is left for later.
+    let path = roster_path(ctx, &link.group)?;
+    let staged = path.with_extension("next");
+    write_in_private_dir(&staged, &bytes)?;
     let reply = tokio::time::timeout(
         group_time(ASK_TIMEOUT),
         serve::admin(&net, &target, "POST", "/roster", Some(&body)),
@@ -951,6 +982,7 @@ async fn change_roster(
     match reply {
         Ok(Ok((200, _))) => {}
         Ok(Ok((status, value))) => {
+            remove_quietly(&staged);
             return Err(fail(
                 exit::REFUSED,
                 format!(
@@ -963,8 +995,17 @@ async fn change_roster(
             "the coordinating keeper did not answer; machines will get this roster from this one",
         ),
     }
-    save_roster(ctx, &link.group, &signed)?;
-    Ok(next)
+    Ok(Proposed {
+        roster: next,
+        staged,
+        path,
+    })
+}
+
+fn remove_quietly(path: &std::path::Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::debug!("cannot remove {}: {e}", path.display());
+    }
 }
 
 async fn invite(
@@ -1038,6 +1079,52 @@ fn add_member(
     Ok(())
 }
 
+/// The files of `host`, written before the group hears of the server.
+struct ServerFiles {
+    written: Vec<PathBuf>,
+    /// The output folder, when `host` made it.
+    made: Option<PathBuf>,
+}
+
+impl ServerFiles {
+    fn write(out: &std::path::Path, files: &[(&str, String)]) -> anyhow::Result<Self> {
+        let mut done = Self {
+            written: Vec::new(),
+            made: (!out.exists()).then(|| out.to_path_buf()),
+        };
+        let mut write = || {
+            nuee_store::ensure_private_dir(out).map_err(crate::store_failure)?;
+            for (file, text) in files {
+                let path = out.join(file);
+                done.written.push(path.clone());
+                serve::write_private(&path, text.as_bytes())?;
+            }
+            anyhow::Ok(())
+        };
+        match write() {
+            Ok(()) => Ok(done),
+            Err(e) => {
+                done.undo();
+                Err(e)
+            }
+        }
+    }
+
+    /// The group did not take the server: its key opens nothing.
+    fn undo(&self) {
+        for path in &self.written {
+            remove_quietly(path);
+            // What `write_private` leaves when it stops half way.
+            remove_quietly(&path.with_extension("tmp"));
+        }
+        if let Some(dir) = &self.made
+            && let Err(e) = std::fs::remove_dir(dir)
+        {
+            tracing::debug!("cannot remove {}: {e}", dir.display());
+        }
+    }
+}
+
 /// A new keeper with a key made here, and the files that start it on a server.
 async fn host(
     link_text: &str,
@@ -1056,15 +1143,13 @@ async fn host(
             ),
         ));
     }
-    // Checked before the roster changes, so that a refusal leaves no keeper without a server.
+    // Everything that can fail comes before the group takes the new roster: a keeper on the
+    // roster whose key was never written could not be started by anyone.
     owner_key(ctx, &link.group)?;
     let key = config::fresh_key()?;
     let id = key.public();
     let key_id = NodeKey::new(key.clone()).key_id();
-    let roster = change_roster(&link, ctx, |members| {
-        add_member(members, id, key_id, name.clone(), true)
-    })
-    .await?;
+    let current = link.clone();
     let relay = group_relay(&link).unwrap_or_default();
     if link.bootstrap.push(provider(id, &relay)?).is_err() {
         ctx.ui.note(
@@ -1086,9 +1171,18 @@ async fn host(
             super::server_files::readme(name.as_str(), &id.to_string()),
         ),
     ];
-    for (file, text) in &files {
-        write_in_private_dir(&out.join(file), text.as_bytes())?;
-    }
+    let written = ServerFiles::write(out, &files)?;
+    let proposed = propose_roster(&current, ctx, |members| {
+        add_member(members, id, key_id, name.clone(), true)
+    })
+    .await;
+    let roster = match proposed {
+        Ok(p) => p.keep()?,
+        Err(e) => {
+            written.undo();
+            return Err(e);
+        }
+    };
     ctx.ui.emit(
         "host",
         json!({

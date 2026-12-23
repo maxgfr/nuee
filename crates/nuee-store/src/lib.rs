@@ -118,16 +118,28 @@ pub fn resolve_data_dir(
     set(home).map(|h| h.join(".local").join("share").join("nuee"))
 }
 
-/// Creates `dir` (and parents) and restricts it to its owner (0700 on Unix).
+/// Creates `dir` (and parents), open to its owner only (0700 on Unix). A directory that is
+/// already there belongs to whoever made it: its permissions stay.
 #[cfg(not(target_family = "wasm"))]
 pub fn ensure_private_dir(dir: &std::path::Path) -> Result<(), StoreError> {
-    std::fs::create_dir_all(dir)?;
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    Ok(())
+    match builder.create(dir) {
+        // Another process made it meanwhile.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        done => Ok(done?),
+    }
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

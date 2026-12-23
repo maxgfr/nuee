@@ -583,6 +583,29 @@ fn pack_skips_symlinks_and_round_trips() {
     ));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paths_without_a_file_are_not_shared() {
+    let a = node(1).await;
+    let src = tempfile::tempdir().expect("src");
+    let folder = src.path().join("empty");
+    std::fs::create_dir_all(folder.join("inside")).expect("mkdir");
+    let refused = share_paths(&a.net, &a.hub, std::slice::from_ref(&folder)).await;
+    assert!(matches!(refused, Err(StoreError::NoFile(_))), "{refused:?}");
+    #[cfg(unix)]
+    {
+        let real = src.path().join("real.txt");
+        std::fs::write(&real, b"kept").expect("write");
+        let alias = src.path().join("alias.txt");
+        std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+        let refused = share_paths(&a.net, &a.hub, &[alias]).await;
+        assert!(matches!(refused, Err(StoreError::NoFile(_))), "{refused:?}");
+    }
+    // An empty file is a file.
+    let blank = src.path().join("blank.txt");
+    std::fs::write(&blank, b"").expect("write");
+    assert!(share_paths(&a.net, &a.hub, &[blank]).await.is_ok());
+}
+
 #[test]
 fn data_dir_resolution() {
     use std::ffi::OsString;

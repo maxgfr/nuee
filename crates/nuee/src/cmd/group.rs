@@ -524,7 +524,8 @@ async fn put(
     }
     ctx.ui.emit(
         "kept",
-        json!({ "id": value["id"], "name": name, "size": share.link.size }),
+        json!({ "id": value["id"], "name": name, "size": share.link.size,
+                "skipped": share.skipped.len() }),
     );
     ctx.ui.say(&format!("the group keeps {name}"));
     Ok(ExitCode::SUCCESS)

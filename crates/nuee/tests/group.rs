@@ -568,6 +568,56 @@ fn the_drive_replaces_and_removes_exactly_the_file_named() {
     );
 }
 
+/// Links are left out of archives: a link under the name of a kept file must not replace the file
+/// with nothing.
+#[test]
+fn an_empty_archive_never_replaces_what_the_group_keeps() {
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let a = Node::new();
+    let run = |args: &[&str]| {
+        let mut cmd = a.with_relay(&relay);
+        cmd.args(args);
+        finish(cmd)
+    };
+    let (_, out) = run(&["group", "create", "friends"]);
+    let link = named(&out, "link")["link"].as_str().expect("link");
+    let mut cmd = a.with_relay(&relay);
+    cmd.args(["group", "up", link, "--slots", "1"]);
+    let up = Guard::spawn(cmd);
+    up.event("anchor");
+
+    let path = |name: &str| a.path().join(name).to_str().expect("path").to_owned();
+    std::fs::write(path("data.txt"), "the only copy").expect("file");
+    std::os::unix::fs::symlink(path("data.txt"), path("alias")).expect("symlink");
+    let folder = a.path().join("site");
+    std::fs::create_dir(&folder).expect("folder");
+    std::os::unix::fs::symlink(path("data.txt"), folder.join("index.html")).expect("symlink");
+
+    let (status, out) = run(&["group", "put", link, &path("data.txt"), "--name", "backup"]);
+    assert!(status.success(), "put failed: {out:?}");
+    assert_eq!(named(&out, "kept")["skipped"], 0);
+    for source in ["alias", "site"] {
+        let (status, _) = run(&["group", "put", link, &path(source), "--name", "backup"]);
+        assert_eq!(status.code(), Some(2), "{source} holds no file");
+    }
+    let (status, _) = run(&[
+        "site",
+        "publish",
+        &path("site"),
+        "--on",
+        link,
+        "--name",
+        "blog",
+    ]);
+    assert_eq!(status.code(), Some(2), "the site holds no file");
+
+    let (status, out) = run(&["group", "get", link, "backup", "-o", &path("back")]);
+    assert!(status.success(), "get failed: {out:?}");
+    let back = std::fs::read_to_string(a.path().join("back/data.txt")).expect("the file");
+    assert_eq!(back, "the only copy");
+}
+
 /// A CI key builds on the group's machines, without being able to do anything else.
 #[test]
 fn a_ci_key_builds_and_brings_the_output_back() {

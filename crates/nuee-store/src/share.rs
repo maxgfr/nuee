@@ -326,7 +326,8 @@ pub async fn share_bytes(
 }
 
 /// Shares files and directories from disk; the archive and its ciphertext never sit in
-/// memory as a whole.
+/// memory as a whole. Paths that hold no regular file are refused: an empty archive would
+/// silently take the place of what a group keeps under the same name.
 #[cfg(not(target_family = "wasm"))]
 pub async fn share_paths(
     net: &Net,
@@ -334,6 +335,10 @@ pub async fn share_paths(
     paths: &[std::path::PathBuf],
 ) -> Result<ShareHandle, StoreError> {
     let mut packed = crate::crypt::pack(paths)?;
+    if packed.files == 0 {
+        let names: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+        return Err(StoreError::NoFile(names.join(", ")));
+    }
     let tmp = match hub.data_dir() {
         Some(dir) => {
             let t = dir.join("tmp");

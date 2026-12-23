@@ -232,6 +232,9 @@ nuee group rm - photos
 nuee site publish ./public --on -    # needs a keeper running `group up - --gateway 0.0.0.0:8080`
 ```
 
+Giving something under a name already kept replaces it. Links are left out, and what holds no regular
+file at all is refused, so that nothing is ever replaced by an empty copy.
+
 Every keeper copies the files and sites within seconds, encrypted as they were sent, so they
 survive the loss of any keeper that has its copy. Keepers can decrypt them: choose them accordingly.
 

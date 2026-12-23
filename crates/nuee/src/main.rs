@@ -224,6 +224,7 @@ pub fn store_failure(e: StoreError) -> anyhow::Error {
             exit::NETWORK,
             format!("provider unreachable ({why}): is the sharer still online?"),
         ),
+        e @ StoreError::NoFile(_) => fail(exit::USAGE, e.to_string()),
         StoreError::NoProvider => fail(exit::NETWORK, "the link lists no provider"),
         e @ (StoreError::Integrity(_) | StoreError::Decrypt(_) | StoreError::UnsafePath(_)) => {
             fail(exit::INTEGRITY, format!("{e}; nothing was kept"))

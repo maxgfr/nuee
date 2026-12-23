@@ -347,6 +347,8 @@ const ADMIN_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TASKS: usize = 100_000;
 /// Largest inputs bundle.
 const MAX_BUNDLE: u64 = 1 << 30;
+/// Largest archive a group opens to see whether it holds a file at all; one without any is small.
+const MAX_LOOK_INSIDE: u64 = 1 << 20;
 
 /// A published folder is archived under its own name: serve its content at the site root.
 fn strip_root(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
@@ -1025,6 +1027,10 @@ impl Anchor {
             if let Err(e) = nuee_store::fetch_kept(net, hub, &link).await {
                 return err(502, format!("cannot fetch the site: {e}"));
             }
+            if save && self.holds_no_file(&link).await {
+                self.drop_unused_copy(&id).await;
+                return err(422, "the site holds no file");
+            }
             if let Err(e) = self.sync(hub).await {
                 return err(500, format!("{e:#}"));
             }
@@ -1128,6 +1134,24 @@ impl Anchor {
         }
     }
 
+    /// Whether the kept archive of `link` holds no file. One that is large, or that this machine
+    /// cannot open, is taken to hold some.
+    async fn holds_no_file(&self, link: &FileLink) -> bool {
+        link.size <= MAX_LOOK_INSIDE
+            && self
+                .open_site(&self.files_hub, link)
+                .await
+                .is_ok_and(|files| files.is_empty())
+    }
+
+    /// Lets go of a copy that was refused, unless something the group keeps is the same blob.
+    async fn drop_unused_copy(&self, id: &str) {
+        let book = self.book.lock().await;
+        if !book.drive.iter().any(|f| f.id == id) && !book.sites.iter().any(|s| s.id == id) {
+            self.drop_copy(id).await;
+        }
+    }
+
     /// `GET /overview`: the group seen from its coordinator.
     async fn overview(&self) -> Reply {
         let Some(g) = &self.group else {
@@ -1201,6 +1225,12 @@ impl Anchor {
         };
         if let Err(e) = nuee_store::fetch_kept(&self.files_net, &self.files_hub, &link).await {
             return err(502, format!("cannot fetch the file: {e}"));
+        }
+        // Clients from before this check could send an empty archive, which would take the place
+        // of the file kept under the same name.
+        if self.holds_no_file(&link).await {
+            self.drop_unused_copy(&link.hash.to_string()).await;
+            return err(422, "the archive holds no file");
         }
         if let Err(e) = self.sync(&self.files_hub).await {
             return err(500, format!("{e:#}"));

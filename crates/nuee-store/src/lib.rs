@@ -67,6 +67,9 @@ pub enum StoreError {
     /// A file already exists and overwriting was not asked for.
     #[error("{} already exists (use overwrite)", .0.display())]
     Exists(PathBuf),
+    /// The paths to share hold no regular file.
+    #[error("nothing to share: no regular file in {0} (links and special files are left out)")]
+    NoFile(String),
     /// The link has no provider.
     #[error("the link lists no provider")]
     NoProvider,

@@ -1827,6 +1827,56 @@ mod tests {
         }
     }
 
+    fn answer(c: &mut Coordinator, n: u8, lease: u64, output: &[u8]) -> Vec<Action> {
+        let output_hash = Hash::of(output);
+        let sig = nuee_proto::sign_result(&key(n), lease, &output_hash);
+        c.handle(
+            10,
+            key(n).public(),
+            Msg::Result {
+                lease,
+                output: Payload::Inline(
+                    BoundedBytes::try_from(output.to_vec()).unwrap_or_default(),
+                ),
+                output_hash,
+                duration_ms: 1,
+                sig,
+            },
+        )
+    }
+
+    fn has(actions: &[Action], what: fn(&Event) -> bool) -> bool {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Event(e) if what(e)))
+    }
+
+    /// A wrong output kept from an earlier run is not proof against the peer that differs,
+    /// nor a known answer to test peers with.
+    #[test]
+    fn a_restored_wrong_output_never_bans_an_honest_peer() {
+        {
+            let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));
+            let mut s = spec(TaskKind::Wasm, 2);
+            s.manifest.verify = VerifyPolicy {
+                mode: VerifyMode::Sample,
+                sample_permille: 1000,
+                canary_permille: 1000,
+            };
+            let job = c.submit(0, s).expect("submit");
+            c.drain();
+            c.mark_done(job, 0, Hash::of(&[6, 6]));
+            let b = key(2).public();
+            c.admitted(0, b, caps(TaskKind::Wasm), key(2).verify_key());
+            let got = leases(&c.handle(0, b, Msg::Want { slots: 2 }));
+            assert!(!got.is_empty());
+            for (_, lease) in got {
+                let out = answer(&mut c, 2, lease.lease, &[9]);
+                assert!(!has(&out, |e| matches!(e, Event::Banned { .. })));
+            }
+        }
+    }
+
     #[test]
     fn missing_comparator_is_refused() {
         let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));

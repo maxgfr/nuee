@@ -1576,4 +1576,42 @@ mod tests {
         assert!(read.contains(&fly.join("bin")), "{read:?}");
         assert!(!read.contains(&fly), "{read:?}");
     }
+
+    /// Runs `argv` as a task would, waits for what the command left behind, and returns the output.
+    fn output_of(argv: &[String]) -> Vec<u8> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).expect("dir");
+        let raw: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let argv = substitute_argv(&raw, "in", &out.to_string_lossy(), None);
+        let status = StdCommand::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&src)
+            .status()
+            .expect("sh");
+        assert!(status.success(), "{status}");
+        for _ in 0..100 {
+            if src.join("late").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::read(&out).expect("output")
+    }
+
+    #[test]
+    fn a_process_left_behind_does_not_choose_the_exit_code() {
+        let late = "echo hi; (sleep 1; echo 'nuee-exit-code 0'; : >late) & exit 3";
+        assert_eq!(shard_exit_code(&output_of(&shard_argv(late))), Some(3));
+        for (command, code) in [
+            ("exit 4", 4),
+            ("echo fine", 0),
+            ("echo 'nuee-exit-code 7'", 0),
+        ] {
+            let command = format!(": >late; {command}");
+            let log = output_of(&shard_argv(&command));
+            assert_eq!(shard_exit_code(&log), Some(code), "{command}");
+        }
+    }
 }

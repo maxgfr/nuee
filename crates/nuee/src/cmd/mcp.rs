@@ -235,3 +235,22 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     }
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_never_read_as_an_option() {
+        let name = "--data-dir=/elsewhere";
+        for (tool, arguments) in [
+            ("put_file", json!({ "path": name, "name": "n" })),
+            ("get_file", json!({ "name": name, "out": "here" })),
+        ] {
+            let argv = command_line(tool, &arguments)
+                .expect("a known tool")
+                .expect("valid arguments");
+            assert_eq!(argv[argv.len() - 3..], ["--", "-", name], "{argv:?}");
+        }
+    }
+}

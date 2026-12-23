@@ -184,6 +184,33 @@ mod tests {
         assert!(script.contains("VERSION=1.2.3"));
     }
 
+    /// Every line a name or a link brings must stay inside the comment or the quoted word that
+    /// holds it, for the shell and for YAML.
+    #[test]
+    fn a_name_or_a_link_adds_no_line_to_the_files() {
+        let clean = install_script("https://x/#/G/A", &[1; 32], "1.2.3", "server");
+        for sep in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let evil = format!("server{sep}touch /tmp/owned{sep}#");
+            let script = install_script("https://x/#/G/A", &[1; 32], "1.2.3", &evil);
+            assert_eq!(script.lines().count(), clean.lines().count(), "{sep:?}");
+            assert!(!script.contains(sep) || sep == "\n", "{sep:?}");
+            assert!(!script.lines().any(|l| l.starts_with("touch")));
+            assert_eq!(
+                cloud_init(&script).lines().count(),
+                cloud_init(&clean).lines().count()
+            );
+            assert_eq!(
+                readme(&evil, "id").lines().count(),
+                readme("server", "id").lines().count()
+            );
+            let link = format!("https://x/{sep}touch /tmp/owned{sep}#/G/A");
+            let script = install_script(&link, &[1; 32], "1.2.3", "server");
+            assert_eq!(script.lines().count(), clean.lines().count(), "{sep:?}");
+        }
+        let script = install_script("https://x", &[1; 32], "1.2.3", "$(id) `id` ; id");
+        assert!(script.contains("named __id_ _id_ _ id."), "{script}");
+    }
+
     #[test]
     fn cloud_init_carries_the_whole_script() {
         let script = install_script("https://x/#/G/A", &[1; 32], "1.2.3", "server");

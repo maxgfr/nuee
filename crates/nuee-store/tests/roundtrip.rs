@@ -583,6 +583,29 @@ fn pack_skips_symlinks_and_round_trips() {
     ));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paths_without_a_file_are_not_shared() {
+    let a = node(1).await;
+    let src = tempfile::tempdir().expect("src");
+    let folder = src.path().join("empty");
+    std::fs::create_dir_all(folder.join("inside")).expect("mkdir");
+    let refused = share_paths(&a.net, &a.hub, std::slice::from_ref(&folder)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    #[cfg(unix)]
+    {
+        let real = src.path().join("real.txt");
+        std::fs::write(&real, b"kept").expect("write");
+        let alias = src.path().join("alias.txt");
+        std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+        let refused = share_paths(&a.net, &a.hub, &[alias]).await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    // An empty file is a file.
+    let blank = src.path().join("blank.txt");
+    std::fs::write(&blank, b"").expect("write");
+    assert!(share_paths(&a.net, &a.hub, &[blank]).await.is_ok());
+}
+
 #[test]
 fn data_dir_resolution() {
     use std::ffi::OsString;
@@ -617,4 +640,24 @@ async fn memory_store_is_capped() {
         .expect("fits");
     let res = hub.add_bytes(bytes::Bytes::from(vec![2u8; 600])).await;
     assert!(matches!(res, Err(StoreError::TooLarge { .. })), "{res:?}");
+}
+
+/// Only what is created here is made private: `/tmp` or a shared folder stays as it was.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_exists_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().expect("dir");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).expect("create");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
+    nuee_store::ensure_private_dir(&shared).expect("already there");
+    assert_eq!(mode(&shared), 0o755);
+    let made = shared.join("made");
+    nuee_store::ensure_private_dir(&made).expect("created");
+    assert_eq!(mode(&made), 0o700);
+    assert_eq!(mode(&shared), 0o755);
+    nuee_store::ensure_private_dir(std::path::Path::new("")).expect("the current directory");
 }

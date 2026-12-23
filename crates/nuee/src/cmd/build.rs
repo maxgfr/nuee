@@ -172,6 +172,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_file_named_like_the_log_is_not_the_log() {
+        let dir = tempfile::tempdir().expect("dir");
+        let plain = tar::EntryType::Regular;
+        let got = unpack(
+            &archive(&[
+                (BUILD_LOG, plain, b"broken\n\nnuee-exit-code 2\n"),
+                (BUILD_LOG, plain, b"nuee-exit-code 0\n"),
+            ]),
+            dir.path(),
+        )
+        .expect("unpack");
+        assert_eq!(shard_exit_code(&got.log), Some(2));
+        assert_eq!(got.files, 1);
+        let kept = std::fs::read(dir.path().join(BUILD_LOG)).expect("the kept file");
+        assert_eq!(kept, b"nuee-exit-code 0\n");
+
+        let unlogged = archive(&[("dist/app.js", plain, b"app")]);
+        assert!(unpack(&unlogged, dir.path()).is_err());
+    }
+
+    #[test]
     fn output_stays_in_its_directory() {
         let dir = tempfile::tempdir().expect("dir");
         let plain = tar::EntryType::Regular;

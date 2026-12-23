@@ -33,8 +33,8 @@ class Group:
         self.key = key
 
     def _run(self, argv, results=None):
-        """The events of a command. A failure raises, unless the command reported all of its
-        `results` (an event name and how many): a failing build is one of them."""
+        """The events of a command. A failure raises, unless the command exited 1 after it reported
+        all of its `results` (an event name and how many): a failing build is one of them."""
         env = None
         if self.key is not None:
             import os
@@ -58,7 +58,9 @@ class Group:
             complete = done.returncode == 0
         else:
             name, count = results
-            complete = sum(e.get("event") == name for e in events) == count
+            complete = done.returncode in (0, 1) and count == sum(
+                e.get("event") == name for e in events
+            )
         if not complete:
             raise NueeError(
                 done.stderr.strip() or f"nuee {argv[0]} gave no result",
@@ -99,7 +101,7 @@ class Group:
     ) -> dict:
         """Builds a pushed commit on the group. A failing build is returned, not raised."""
         argv = ["build", "--on", "-", *self._options(rev, out, fresh, timeout)]
-        for path in keep:
+        for path in [keep] if isinstance(keep, str) else keep:
             argv += ["--keep", path]
         return self._event(self._run([*argv, "--", command], ("build", 1)), "build")
 
@@ -123,18 +125,19 @@ class Group:
 
     def put(self, path, name: Optional[str] = None) -> dict:
         """Gives a file or folder to the group."""
-        argv = ["group", "put", "-", str(path)]
+        argv = ["group", "put"]
         if name is not None:
             argv += ["--name", name]
-        return self._event(self._run(argv), "kept")
+        return self._event(self._run([*argv, "--", "-", str(path)]), "kept")
 
     def get(self, name: str, out=".", force: bool = False) -> list:
         """Downloads one of the group's files; returns the paths written."""
-        argv = ["group", "get", "-", name, "--out", str(out)]
+        argv = ["group", "get", "--out", str(out)]
         if force:
             argv.append("--force")
-        return [e["path"] for e in self._run(argv) if e.get("event") == "file"]
+        events = self._run([*argv, "--", "-", name])
+        return [e["path"] for e in events if e.get("event") == "file"]
 
     def remove(self, name: str) -> None:
         """Deletes one of the group's files."""
-        self._run(["group", "rm", "-", name])
+        self._run(["group", "rm", "--", "-", name])

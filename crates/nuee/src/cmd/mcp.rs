@@ -99,18 +99,21 @@ fn command_line(tool: &str, a: &Value) -> Option<Result<Vec<String>, String>> {
         "group_status" => Ok(pieces(&["group", "status", "-"], &mut Vec::new())),
         "files" => Ok(pieces(&["group", "ls", "-"], &mut Vec::new())),
         "put_file" => {
-            let mut rest = vec![required("path")?];
+            let mut argv = pieces(&["group", "put"], &mut Vec::new());
             if let Some(name) = text("name") {
-                rest.extend(["--name".to_owned(), name]);
+                argv.extend(["--name".to_owned(), name]);
             }
-            Ok(pieces(&["group", "put", "-"], &mut rest))
+            // After `--` a path or a name is never read as an option.
+            argv.extend(["--".to_owned(), "-".to_owned(), required("path")?]);
+            Ok(argv)
         }
         "get_file" => {
-            let mut rest = vec![required("name")?];
+            let mut argv = pieces(&["group", "get"], &mut Vec::new());
             if let Some(out) = text("out") {
-                rest.extend(["--out".to_owned(), out]);
+                argv.extend(["--out".to_owned(), out]);
             }
-            Ok(pieces(&["group", "get", "-"], &mut rest))
+            argv.extend(["--".to_owned(), "-".to_owned(), required("name")?]);
+            Ok(argv)
         }
         "build" => {
             let mut argv = pieces(&["build", "--on", "-"], &mut Vec::new());
@@ -234,4 +237,23 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_never_read_as_an_option() {
+        let name = "--data-dir=/elsewhere";
+        for (tool, arguments) in [
+            ("put_file", json!({ "path": name, "name": "n" })),
+            ("get_file", json!({ "name": name, "out": "here" })),
+        ] {
+            let argv = command_line(tool, &arguments)
+                .expect("a known tool")
+                .expect("valid arguments");
+            assert_eq!(argv[argv.len() - 3..], ["--", "-", name], "{argv:?}");
+        }
+    }
 }

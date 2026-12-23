@@ -458,6 +458,45 @@ fn mandelbrot_with_one_joiner() {
     );
 }
 
+/// A wrong output kept from a run that checked nothing does not pass `--verify full`.
+#[test]
+fn a_stricter_run_checks_the_outputs_it_finds() {
+    let relay_node = Node::new();
+    let (_relay, url) = relay(&relay_node);
+    let node = Node::new();
+    let out = node.path().join("out");
+    let run = |verify: &str| {
+        let mut cmd = node.cmd();
+        cmd.args(["--relay", &url, "--json", "run", "demo:mandelbrot"])
+            .args(["--local-slots", "2", "--verify", verify, "--out"])
+            .arg(&out);
+        let mut run = Guard::spawn(cmd);
+        let status = run.wait();
+        assert!(status.success(), "{verify}: {:?}", run.rest());
+    };
+    run("none");
+
+    // As if a peer had given task 0, wrong, to the first run.
+    let file = out.join("task-0.bin");
+    let right = std::fs::read(&file).expect("output");
+    let wrong: Vec<u8> = right.iter().map(|b| b ^ 1).collect();
+    std::fs::write(&file, &wrong).expect("output");
+    let resume = out.join(".nuee-resume.json");
+    let mut kept: Value =
+        serde_json::from_slice(&std::fs::read(&resume).expect("resume file")).expect("json");
+    let peer = nuee_proto::SecretKey::from_bytes(&[7; 32]).public();
+    kept["tasks"]["0"]["blake3"] = nuee_proto::Hash::of(&wrong).to_string().into();
+    kept["tasks"]["0"]["by"] = peer.to_string().into();
+    std::fs::write(&resume, kept.to_string()).expect("resume file");
+
+    run("full");
+    assert_eq!(std::fs::read(&file).expect("output"), right, "recomputed");
+    let results: Value =
+        serde_json::from_slice(&std::fs::read(out.join("results.json")).expect("results"))
+            .expect("json");
+    assert_eq!(results["done"], 256);
+}
+
 #[test]
 fn a_coordinator_that_cannot_run_the_kind_says_only_peers_check() {
     let node = Node::new();

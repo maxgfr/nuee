@@ -174,6 +174,6 @@ Backups hold secrets (admin and swarm secrets, result keys): encrypt them.
 Move to the new version on purpose: `git pull` (or set `NUEE_VERSION` in `deploy/.env`) and
 `docker compose -f deploy/compose.yml --env-file deploy/.env up -d`, or replace
 `/usr/local/bin/nuee` and `systemctl restart nuee`. Running jobs resume from the outputs
-already stored; links stay valid as long as the identity key and the secrets are kept. Read
+already stored (one that nobody confirmed yet is checked as the job asks); links stay valid as long as the identity key and the secrets are kept. Read
 the release notes for protocol changes: peers and the web page must speak the same protocol
 version as the anchor.

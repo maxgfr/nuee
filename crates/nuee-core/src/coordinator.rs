@@ -468,7 +468,64 @@ impl Coordinator {
         true
     }
 
-    /// Records a task already completed in an earlier run (resume).
+    /// Puts back an output `by` produced in an earlier run of the same job.
+    ///
+    /// `confirmed` says that the earlier run checked it as strictly as this job asks: it is
+    /// then settled. Otherwise it is one execution like any other, and the job's own policy
+    /// decides what it still needs. The host already holds the output, so no `Accepted`
+    /// action repeats it; `Event::TaskAccepted` tells when it counts.
+    pub fn restore(
+        &mut self,
+        now: u64,
+        job: u32,
+        task: u32,
+        by: EndpointId,
+        output: Vec<u8>,
+        confirmed: bool,
+    ) -> Vec<Action> {
+        self.begin(now);
+        let local = self.id;
+        let hash = Hash::of(&output);
+        let exec = Exec {
+            by,
+            hash,
+            output: Some(Arc::from(output)),
+            ms: None,
+        };
+        let Some(t) = self.task_mut(job, task) else {
+            return self.finish();
+        };
+        // A result of this run arrived first.
+        if t.accepted.is_some() || t.failed {
+            return self.finish();
+        }
+        // The same peer must not give the second execution.
+        if by != local && !t.runners.contains(&by) {
+            t.runners.push(by);
+        }
+        if confirmed && by != local {
+            let before = t.snapshot();
+            t.accepted = Some(exec);
+            // Not `local_checked`: this run did not compute it, so it bans nobody.
+            t.verified = true;
+            t.results.clear();
+            t.local_pending = false;
+            t.verifying = false;
+            self.after_change(job, task, before);
+        } else {
+            self.accept_result(job, task, exec);
+        }
+        self.out.retain(|a| {
+            !matches!(
+                a,
+                Action::Accepted { job: j, task: k, output_hash, .. }
+                    if *j == job && *k == task && *output_hash == hash
+            )
+        });
+        self.finish()
+    }
+
+    /// Closes a task without running it: its round is over.
     pub fn mark_done(&mut self, job: u32, task: u32, output_hash: Hash) {
         let id = self.id;
         let Some(t) = self.task_mut(job, task) else {
@@ -1824,6 +1881,124 @@ mod tests {
                 .iter()
                 .any(|x| matches!(x, Action::Event(Event::JobDone { .. })));
             assert_eq!(done, verify_slots > 0, "verify_slots {verify_slots}");
+        }
+    }
+
+    fn full() -> VerifyPolicy {
+        VerifyPolicy {
+            mode: VerifyMode::Full,
+            sample_permille: 0,
+            canary_permille: 0,
+        }
+    }
+
+    fn answer(c: &mut Coordinator, n: u8, lease: u64, output: &[u8]) -> Vec<Action> {
+        let output_hash = Hash::of(output);
+        let sig = nuee_proto::sign_result(&key(n), lease, &output_hash);
+        c.handle(
+            10,
+            key(n).public(),
+            Msg::Result {
+                lease,
+                output: Payload::Inline(
+                    BoundedBytes::try_from(output.to_vec()).unwrap_or_default(),
+                ),
+                output_hash,
+                duration_ms: 1,
+                sig,
+            },
+        )
+    }
+
+    fn has(actions: &[Action], what: fn(&Event) -> bool) -> bool {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Event(e) if what(e)))
+    }
+
+    /// An output of an earlier run without verification, resumed with `--verify full`.
+    #[test]
+    fn a_restored_output_nobody_checked_still_needs_a_second_execution() {
+        let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));
+        let mut s = spec(TaskKind::Wasm, 1);
+        s.manifest.verify = full();
+        let job = c.submit(0, s).expect("submit");
+        c.drain();
+        let a = key(1).public();
+        let out = c.restore(0, job, 0, a, vec![9], false);
+        assert!(!has(&out, |e| matches!(
+            e,
+            Event::TaskAccepted { .. } | Event::Verified { .. } | Event::JobDone { .. }
+        )));
+
+        // Its author does not get to confirm it.
+        c.admitted(0, a, caps(TaskKind::Wasm), key(1).verify_key());
+        let out = c.handle(0, a, Msg::Want { slots: 2 });
+        assert!(leases(&out).is_empty());
+
+        let b = key(2).public();
+        c.admitted(0, b, caps(TaskKind::Wasm), key(2).verify_key());
+        let out = c.handle(0, b, Msg::Want { slots: 2 });
+        let got = leases(&out);
+        assert_eq!(got.len(), 1, "one more execution, not two");
+        let out = answer(&mut c, 2, got[0].1.lease, &[9]);
+        assert!(has(&out, |e| matches!(e, Event::Verified { .. })));
+        assert!(has(&out, |e| matches!(e, Event::JobDone { failed: 0, .. })));
+    }
+
+    #[test]
+    fn a_restored_output_settles_when_it_was_confirmed_or_nothing_is_checked() {
+        for (policy, confirmed) in [
+            (full(), true),
+            (
+                VerifyPolicy {
+                    mode: VerifyMode::None,
+                    ..full()
+                },
+                false,
+            ),
+        ] {
+            let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));
+            let mut s = spec(TaskKind::Wasm, 1);
+            s.manifest.verify = policy;
+            let job = c.submit(0, s).expect("submit");
+            c.drain();
+            let out = c.restore(0, job, 0, key(1).public(), vec![9], confirmed);
+            assert!(has(&out, |e| matches!(
+                e,
+                Event::TaskAccepted { ms: None, .. }
+            )));
+            assert!(has(&out, |e| matches!(e, Event::JobDone { failed: 0, .. })));
+            assert!(
+                !out.iter().any(|x| matches!(x, Action::Accepted { .. })),
+                "the host already holds the output"
+            );
+        }
+    }
+
+    /// A wrong output kept from an earlier run is not proof against the peer that differs,
+    /// nor a known answer to test peers with.
+    #[test]
+    fn a_restored_wrong_output_never_bans_an_honest_peer() {
+        for confirmed in [false, true] {
+            let mut c = Coordinator::new(CoordinatorConfig::default(), Box::new(key(0)));
+            let mut s = spec(TaskKind::Wasm, 2);
+            s.manifest.verify = VerifyPolicy {
+                mode: VerifyMode::Sample,
+                sample_permille: 1000,
+                canary_permille: 1000,
+            };
+            let job = c.submit(0, s).expect("submit");
+            c.drain();
+            c.restore(0, job, 0, key(1).public(), vec![6, 6], confirmed);
+            let b = key(2).public();
+            c.admitted(0, b, caps(TaskKind::Wasm), key(2).verify_key());
+            let got = leases(&c.handle(0, b, Msg::Want { slots: 2 }));
+            assert!(!got.is_empty());
+            for (_, lease) in got {
+                let out = answer(&mut c, 2, lease.lease, &[9]);
+                assert!(!has(&out, |e| matches!(e, Event::Banned { .. })));
+            }
         }
     }
 

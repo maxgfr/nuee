@@ -404,6 +404,13 @@ enum CoordIn {
         task: u32,
         hash: Hash,
     },
+    Restore {
+        job: u32,
+        task: u32,
+        by: EndpointId,
+        output: Vec<u8>,
+        confirmed: bool,
+    },
     Forget {
         job: u32,
         reply: oneshot::Sender<bool>,
@@ -506,7 +513,27 @@ impl CoordinatorHandle {
         Ok(rx.await.map_err(|_| Stopped)??)
     }
 
-    /// Records a task already done in an earlier run (resume).
+    /// Puts back an output of an earlier run, see [`Coordinator::restore`].
+    pub fn restore(
+        &self,
+        job: u32,
+        task: u32,
+        by: EndpointId,
+        output: Vec<u8>,
+        confirmed: bool,
+    ) -> Result<(), Stopped> {
+        self.tx
+            .send(CoordIn::Restore {
+                job,
+                task,
+                by,
+                output,
+                confirmed,
+            })
+            .map_err(|_| Stopped)
+    }
+
+    /// Closes a task without running it: its round is over.
     pub fn mark_done(&self, job: u32, task: u32, output_hash: Hash) -> Result<(), Stopped> {
         self.tx
             .send(CoordIn::MarkDone {
@@ -903,6 +930,13 @@ impl CoordTask {
                     core.mark_done(job, task, hash);
                     core.drain()
                 }
+                CoordIn::Restore {
+                    job,
+                    task,
+                    by,
+                    output,
+                    confirmed,
+                } => core.restore(now, job, task, by, output, confirmed),
                 CoordIn::Forget { job, reply } => {
                     if reply.send(core.forget(job)).is_err() {
                         tracing::trace!("forget caller went away");

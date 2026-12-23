@@ -127,7 +127,8 @@ More recipes, each run as written: [real examples](https://maxgfr.github.io/nuee
   on line and the jobs; `group host` sets up an always-on server. See
   [docs/GROUPS.md](docs/GROUPS.md).
 - **Interrupted runs resume.** Outputs already in the output directory are kept; run the same
-  command again.
+  command again. With a stricter `--verify`, the outputs that were not checked that way are
+  checked first.
 
 ## Quick start
 

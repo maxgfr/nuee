@@ -44,7 +44,7 @@ impl Cmp {
 pub(crate) struct Exec {
     pub by: EndpointId,
     pub hash: Hash,
-    /// Output bytes; absent for tasks restored with `mark_done`.
+    /// Output bytes; absent for tasks closed with `mark_done`.
     pub output: Option<Arc<[u8]>>,
     /// Milliseconds from the lease to the result, as the coordinator saw them.
     pub ms: Option<u64>,

@@ -416,11 +416,80 @@ struct JobRecord {
     submitter: String,
     state: JobState,
     done: BTreeMap<u32, String>,
+    /// Who produced each output of `done` and whether it was confirmed. Records of older
+    /// versions have none: their outputs count as unconfirmed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checks: BTreeMap<u32, Check>,
     failed: u32,
     results: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Check {
+    by: String,
+    /// Confirmed under the job's own policy, which never changes.
+    confirmed: bool,
+    /// Another execution gave another answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disputed: bool,
+}
+
 impl JobRecord {
+    /// Applies what the coordinator says of a task; returns whether the record changed.
+    fn note(&mut self, e: &Event) -> bool {
+        match e {
+            Event::TaskAccepted { task, by, .. } => {
+                let check = Check {
+                    by: by.to_string(),
+                    confirmed: false,
+                    disputed: false,
+                };
+                match self.checks.get_mut(task) {
+                    Some(c) if c.by == check.by && !c.disputed => false,
+                    _ => {
+                        self.checks.insert(*task, check);
+                        // Otherwise the output follows, and is saved with this.
+                        self.done.contains_key(task)
+                    }
+                }
+            }
+            Event::Verified { task, .. } => match self.checks.get_mut(task) {
+                Some(c) if !c.confirmed || c.disputed => {
+                    c.confirmed = true;
+                    c.disputed = false;
+                    true
+                }
+                _ => false,
+            },
+            Event::Mismatch { task, .. } => match self.checks.get_mut(task) {
+                Some(c) if !c.disputed => {
+                    c.disputed = true;
+                    true
+                }
+                _ => false,
+            },
+            Event::Banned { peer, .. } => {
+                let peer = peer.to_string();
+                let gone: Vec<u32> = self
+                    .checks
+                    .iter()
+                    .filter(|(_, c)| c.by == peer)
+                    .map(|(task, _)| *task)
+                    .collect();
+                for task in &gone {
+                    self.checks.remove(task);
+                    self.done.remove(task);
+                }
+                !gone.is_empty()
+            }
+            Event::TaskFailed { task, .. } => {
+                self.checks.remove(task);
+                self.done.remove(task).is_some()
+            }
+            _ => false,
+        }
+    }
+
     fn summary(&self) -> Value {
         json!({
             "job": self.id,
@@ -697,11 +766,59 @@ impl Anchor {
             .await
             .map_err(|e| anyhow::anyhow!("cannot submit the job: {e}"))?;
         for (task, hash) in &rec.done {
+            let check = rec.checks.get(task);
+            if check.is_some_and(|c| c.disputed) {
+                continue;
+            }
+            let output = match self.hub.read(hash.parse()?).await {
+                Ok(o) => o,
+                Err(e) => {
+                    tracing::warn!(job = rec.id, task, "output lost, the task runs again: {e}");
+                    continue;
+                }
+            };
+            // An older version did not record who produced it: nobody stands for them.
+            let by = check
+                .and_then(|c| c.by.parse::<EndpointId>().ok())
+                .unwrap_or_else(|| SecretKey::from_bytes(&[0; 32]).public());
             self.handle
-                .mark_done(core, *task, hash.parse()?)
+                .restore(
+                    core,
+                    *task,
+                    by,
+                    output.to_vec(),
+                    check.is_some_and(|c| c.confirmed),
+                )
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         book.core.insert(core, rec.id);
+        Ok(())
+    }
+
+    /// Keeps in the records what the coordinator says of the tasks of running jobs.
+    async fn note(&self, e: &Event) -> anyhow::Result<()> {
+        let only = match e {
+            Event::TaskAccepted { job, .. }
+            | Event::Verified { job, .. }
+            | Event::Mismatch { job, .. }
+            | Event::TaskFailed { job, .. } => Some(*job),
+            Event::Banned { .. } => None,
+            _ => return Ok(()),
+        };
+        let mut book = self.book.lock().await;
+        let ids: Vec<u32> = book
+            .core
+            .iter()
+            .filter(|(core, _)| only.is_none_or(|job| job == **core))
+            .map(|(_, id)| *id)
+            .collect();
+        for id in ids {
+            if let Some(rec) = book.jobs.get_mut(&id)
+                && rec.note(e)
+            {
+                self.save_job(rec)?;
+            }
+        }
         Ok(())
     }
 
@@ -860,6 +977,7 @@ impl Anchor {
             submitter: provider.to_string(),
             state: JobState::Running,
             done: BTreeMap::new(),
+            checks: BTreeMap::new(),
             failed: 0,
             results: None,
         };
@@ -2381,6 +2499,9 @@ async fn anchor_event(
     ctx: &Ctx,
     ev: HostEvent,
 ) -> anyhow::Result<()> {
+    if let HostEvent::Event(e) = &ev {
+        anchor.note(e).await?;
+    }
     match ev {
         HostEvent::Accepted {
             job,
@@ -2930,9 +3051,49 @@ mod tests {
             submitter: "someone".to_owned(),
             state,
             done: BTreeMap::from([(0, String::new())]),
+            checks: BTreeMap::new(),
             failed: 0,
             results: None,
         }
+    }
+
+    /// What a restart takes as settled: only what the coordinator confirmed.
+    #[test]
+    fn a_job_record_remembers_what_was_confirmed() {
+        let mut old = serde_json::to_value(job(1, "j", JobState::Running)).expect("json");
+        assert!(old.get("checks").is_none());
+        old["done"] = json!({ "0": "a", "1": "b", "2": "c" });
+        let mut rec: JobRecord = serde_json::from_value(old).expect("a record without checks");
+        assert!(rec.checks.is_empty());
+
+        for (task, by) in [(0, 1), (1, 1), (2, 2)] {
+            assert!(rec.note(&Event::TaskAccepted {
+                job: 0,
+                task,
+                by: id(by),
+                ms: None,
+            }));
+        }
+        assert!(rec.checks.values().all(|c| !c.confirmed));
+        let verified = Event::Verified {
+            job: 0,
+            task: 0,
+            by: id(1),
+        };
+        assert!(rec.note(&verified));
+        assert!(!rec.note(&verified), "nothing new to save");
+        assert!(rec.checks[&0].confirmed);
+        assert!(rec.note(&Event::Mismatch {
+            job: 0,
+            task: 1,
+            peer: id(3),
+        }));
+        assert!(rec.checks[&1].disputed);
+        assert!(rec.note(&Event::Banned {
+            peer: id(1),
+            redo: 2,
+        }));
+        assert_eq!(rec.done.keys().copied().collect::<Vec<_>>(), [2]);
     }
 
     #[test]

@@ -1114,12 +1114,102 @@ const RESUME_FILE: &str = ".nuee-resume.json";
 struct DoneTask {
     blake3: String,
     by: String,
+    /// The policy of the run that confirmed this output. Absent when no run did, or when an
+    /// older version, which did not say, wrote the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked: Option<VerifyPolicy>,
+    /// Another execution gave another answer, and no run has settled it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disputed: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Resume {
     job_key: String,
     tasks: BTreeMap<u32, DoneTask>,
+    /// Kept outputs this run has not accepted yet: its policy asks for more than they had.
+    #[serde(skip)]
+    pending: BTreeSet<u32>,
+}
+
+/// Whether an output confirmed under `had` needs no further check under `wanted`.
+fn covers(had: VerifyPolicy, wanted: VerifyPolicy) -> bool {
+    wanted.mode != VerifyMode::Full
+        || (had.mode == VerifyMode::Full && had.sample_permille >= wanted.sample_permille)
+}
+
+impl DoneTask {
+    fn confirmed(&self, wanted: VerifyPolicy) -> bool {
+        self.checked.is_some_and(|had| covers(had, wanted))
+    }
+}
+
+impl Resume {
+    fn new(key: &str) -> Self {
+        Self {
+            job_key: key.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Sets aside the outputs that `wanted` does not take as they are.
+    fn hold_back(&mut self, wanted: VerifyPolicy) {
+        self.pending = self
+            .tasks
+            .iter()
+            .filter(|(_, d)| wanted.mode == VerifyMode::Full && !d.confirmed(wanted))
+            .map(|(task, _)| *task)
+            .collect();
+    }
+
+    /// The outputs that count as done in this run.
+    fn done(&self) -> impl Iterator<Item = (&u32, &DoneTask)> {
+        self.tasks
+            .iter()
+            .filter(move |(task, _)| !self.pending.contains(*task))
+    }
+
+    /// The coordinator accepted what `by` produced. Returns whether the file must be saved.
+    fn accepted(&mut self, task: u32, by: &str) -> bool {
+        self.pending.remove(&task);
+        match self.tasks.get_mut(&task) {
+            Some(d) if d.by != by || d.disputed => {
+                d.by = by.to_owned();
+                d.disputed = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// An independent execution confirmed the output, under `policy`.
+    fn verified(&mut self, task: u32, policy: VerifyPolicy) -> bool {
+        match self.tasks.get_mut(&task) {
+            Some(d) if d.disputed || !d.confirmed(policy) => {
+                d.checked = Some(policy);
+                d.disputed = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn mismatch(&mut self, task: u32) -> bool {
+        match self.tasks.get_mut(&task) {
+            Some(d) if !d.disputed => {
+                d.disputed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Nothing a banned peer produced is kept.
+    fn banned(&mut self, by: &str) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|_, d| d.by != by);
+        before != self.tasks.len()
+    }
 }
 
 fn task_file(out: &Path, task: u32) -> PathBuf {
@@ -1495,10 +1585,7 @@ fn merge_outputs(
 fn load_resume(out: &Path, key: &str) -> Resume {
     let path = out.join(RESUME_FILE);
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return Resume {
-            job_key: key.to_owned(),
-            tasks: BTreeMap::new(),
-        };
+        return Resume::new(key);
     };
     let mut resume: Resume = match serde_json::from_str(&text) {
         Ok(r) => r,
@@ -1508,14 +1595,13 @@ fn load_resume(out: &Path, key: &str) -> Resume {
         }
     };
     if resume.job_key != key {
-        return Resume {
-            job_key: key.to_owned(),
-            tasks: BTreeMap::new(),
-        };
+        return Resume::new(key);
     }
     resume.tasks.retain(|task, done| {
-        std::fs::read(task_file(out, *task))
-            .is_ok_and(|bytes| Hash::of(&bytes).to_string() == done.blake3)
+        !done.disputed
+            && done.by.parse::<EndpointId>().is_ok()
+            && std::fs::read(task_file(out, *task))
+                .is_ok_and(|bytes| Hash::of(&bytes).to_string() == done.blake3)
     });
     resume
 }
@@ -1532,8 +1618,7 @@ fn write_results(
     resume: &Resume,
 ) -> anyhow::Result<PathBuf> {
     let outputs: Vec<_> = resume
-        .tasks
-        .iter()
+        .done()
         .map(|(task, d)| {
             json!({
                 "task": task,
@@ -1546,7 +1631,7 @@ fn write_results(
     let doc = json!({
         "job": name,
         "tasks": total,
-        "done": resume.tasks.len(),
+        "done": outputs.len(),
         "coordinator": coordinator.to_string(),
         "outputs": outputs,
     });
@@ -1710,10 +1795,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
         .map_err(|e| fail(exit::ERROR, format!("cannot create {}: {e}", out.display())))?;
     let key = job_key(&prepared);
     let mut resume = if args.no_resume {
-        Resume {
-            job_key: key.clone(),
-            tasks: BTreeMap::new(),
-        }
+        Resume::new(&key)
     } else {
         load_resume(&out, &key)
     };
@@ -1952,6 +2034,15 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
         out.display()
     ));
 
+    let policy = manifest.verify;
+    resume.hold_back(policy);
+    if !resume.pending.is_empty() {
+        ctx.ui.note(&format!(
+            "{} kept output(s) were not checked as --verify {:?} asks: they are checked now",
+            resume.pending.len(),
+            policy.mode
+        ));
+    }
     let compare = checker(manifest.kind, &manifest.compare);
     let spec = JobSpec {
         manifest,
@@ -1961,14 +2052,14 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
     let mut pending_spec = Some(spec);
     let mut job: Option<u32> = None;
     if args.wait_peers == 0 {
-        job = Some(submit(&handle, &mut pending_spec, &resume).await?);
+        job = Some(submit(&handle, &mut pending_spec, &out, &mut resume).await?);
     } else {
         ctx.ui
             .note(&format!("waiting for {} peer(s) to join", args.wait_peers));
     }
 
     let bar = ctx.ui.bar(total as u64, "tasks");
-    bar.set_position(resume.tasks.len() as u64);
+    bar.set_position(resume.done().count() as u64);
     let mut peers: BTreeSet<EndpointId> = BTreeSet::new();
     let mut banned = 0u32;
     let stop = crate::ctrl_c();
@@ -2004,8 +2095,11 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     DoneTask {
                         blake3: output_hash.to_string(),
                         by: by.to_string(),
+                        checked: None,
+                        disputed: false,
                     },
                 );
+                resume.pending.remove(&task);
                 save_resume(&out, &resume)?;
             }
             HostEvent::Accepted { .. } => {}
@@ -2020,7 +2114,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     );
                     ctx.ui.bar_line(&bar, &peer_joined_line(&peer, &caps));
                     if job.is_none() && peers.len() >= usize::from(args.wait_peers) {
-                        job = Some(submit(&handle, &mut pending_spec, &resume).await?);
+                        job = Some(submit(&handle, &mut pending_spec, &out, &mut resume).await?);
                     }
                 }
                 Event::PeerPending { peer, caps } => {
@@ -2065,17 +2159,26 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                         "verified",
                         json!({ "job": j, "task": task, "by": by.to_string() }),
                     );
+                    if Some(j) == job && resume.verified(task, policy) {
+                        save_resume(&out, &resume)?;
+                    }
                 }
                 Event::Mismatch { job: j, task, peer } => {
                     ctx.ui.emit(
                         "mismatch",
                         json!({ "job": j, "task": task, "peer": peer.to_string() }),
                     );
+                    if Some(j) == job && resume.mismatch(task) {
+                        save_resume(&out, &resume)?;
+                    }
                 }
                 Event::Banned { peer, redo } => {
                     durability.peer_banned(peer);
                     banned += 1;
                     peers.remove(&peer);
+                    if resume.banned(&peer.to_string()) {
+                        save_resume(&out, &resume)?;
+                    }
                     ctx.ui
                         .emit("banned", json!({ "peer": peer.to_string(), "redo": redo }));
                     ctx.ui.bar_line(
@@ -2109,6 +2212,14 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     );
                 }
                 Event::JobDone { job: j, failed } if Some(j) == job => break Ok(failed),
+                // Comes before the `Accepted` of the same task, or alone for a kept output.
+                Event::TaskAccepted {
+                    job: j, task, by, ..
+                } if Some(j) == job => {
+                    if resume.accepted(task, &by.to_string()) {
+                        save_resume(&out, &resume)?;
+                    }
+                }
                 Event::TaskAccepted { .. } | Event::JobDone { .. } | Event::Rtc { .. } => {}
             },
             HostEvent::Closed { .. } => {}
@@ -2301,22 +2412,29 @@ async fn run_on_anchor(
 async fn submit(
     handle: &nuee_net::CoordinatorHandle,
     spec: &mut Option<JobSpec>,
-    resume: &Resume,
+    out: &Path,
+    resume: &mut Resume,
 ) -> anyhow::Result<u32> {
     let spec = spec
         .take()
         .ok_or_else(|| anyhow::anyhow!("job already submitted"))?;
+    let policy = spec.manifest.verify;
     let job = handle
         .submit(spec)
         .await
         .map_err(|e| fail(exit::ERROR, format!("cannot submit the job: {e}")))?;
     for (task, done) in &resume.tasks {
-        let hash: Hash = done
-            .blake3
-            .parse()
-            .map_err(|_| anyhow::anyhow!("bad hash in the resume file"))?;
+        let bytes = std::fs::read(task_file(out, *task)).unwrap_or_default();
+        let (Ok(by), true) = (
+            done.by.parse::<EndpointId>(),
+            Hash::of(&bytes).to_string() == done.blake3,
+        ) else {
+            // Changed since the start: the task runs again.
+            resume.pending.insert(*task);
+            continue;
+        };
         handle
-            .mark_done(job, *task, hash)
+            .restore(job, *task, by, bytes, done.confirmed(policy))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     Ok(job)
@@ -2370,6 +2488,79 @@ pub(crate) fn waiting_checker_line(waiting: u32, kind: TaskKind, opt_out: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn policy(mode: VerifyMode, sample_permille: u16) -> VerifyPolicy {
+        VerifyPolicy {
+            mode,
+            sample_permille,
+            canary_permille: 0,
+        }
+    }
+
+    fn peer(n: u8) -> String {
+        nuee_proto::SecretKey::from_bytes(&[n; 32])
+            .public()
+            .to_string()
+    }
+
+    /// A kept output is taken as it is only when its check was as strict as this run's.
+    #[test]
+    fn a_kept_output_is_checked_again_when_the_policy_asks_for_more() {
+        let dir = tempfile::tempdir().expect("dir");
+        // The file an older version left: it does not say what was checked.
+        std::fs::write(task_file(dir.path(), 0), b"zero").expect("output");
+        std::fs::write(task_file(dir.path(), 1), b"one").expect("output");
+        let old = json!({ "job_key": "k", "tasks": {
+            "0": { "blake3": Hash::of(b"zero").to_string(), "by": peer(1) },
+            "1": { "blake3": Hash::of(b"one").to_string(), "by": peer(2) },
+        }});
+        std::fs::write(dir.path().join(RESUME_FILE), old.to_string()).expect("resume file");
+
+        let mut resume = load_resume(dir.path(), "k");
+        assert_eq!(resume.tasks.len(), 2, "an older file is still read");
+        let full = policy(VerifyMode::Full, 0);
+        assert!(resume.tasks.values().all(|d| !d.confirmed(full)));
+        resume.hold_back(policy(VerifyMode::None, 0));
+        assert_eq!(resume.done().count(), 2);
+        resume.hold_back(full);
+        assert_eq!(resume.done().count(), 0);
+
+        // One is confirmed in this run; the state survives another start.
+        assert!(!resume.accepted(0, &peer(1)));
+        assert!(resume.verified(0, full));
+        assert!(!resume.verified(0, policy(VerifyMode::Sample, 100)));
+        assert_eq!(resume.done().count(), 1);
+        save_resume(dir.path(), &resume).expect("save");
+        let mut resume = load_resume(dir.path(), "k");
+        resume.hold_back(full);
+        assert_eq!(resume.done().map(|(t, _)| *t).collect::<Vec<_>>(), [0]);
+        resume.hold_back(policy(VerifyMode::Full, 1000));
+        assert_eq!(resume.done().count(), 0, "a larger recomputed share");
+    }
+
+    #[test]
+    fn a_disputed_output_and_those_of_a_banned_peer_are_not_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut resume = Resume::new("k");
+        for task in 0..3u32 {
+            let bytes = task.to_le_bytes();
+            std::fs::write(task_file(dir.path(), task), bytes).expect("output");
+            resume.tasks.insert(
+                task,
+                DoneTask {
+                    blake3: Hash::of(&bytes).to_string(),
+                    by: peer(if task == 2 { 2 } else { 1 }),
+                    checked: None,
+                    disputed: false,
+                },
+            );
+        }
+        assert!(resume.mismatch(1));
+        assert!(resume.banned(&peer(2)));
+        save_resume(dir.path(), &resume).expect("save");
+        let resume = load_resume(dir.path(), "k");
+        assert_eq!(resume.tasks.keys().copied().collect::<Vec<_>>(), [0]);
+    }
 
     /// The `done` event lists every peer with its own counters.
     #[test]

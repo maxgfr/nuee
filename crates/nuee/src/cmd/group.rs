@@ -332,9 +332,45 @@ pub(crate) fn machine_id(key: &NodeKey) -> String {
     format!("{}.{}", key.public(), key.key_id())
 }
 
+/// Whether `text` can name a machine. Names end up in scripts that run as root on a server and
+/// on every member's terminal: letters and digits of any alphabet, and ` ._-@` inside.
+pub(crate) fn is_machine_name(text: &str) -> bool {
+    text.starts_with(char::is_alphanumeric)
+        && !text.ends_with(' ')
+        && text.chars().all(in_machine_name)
+}
+
+pub(crate) fn in_machine_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '@')
+}
+
 fn name_of(text: &str) -> anyhow::Result<BoundedString<64>> {
     BoundedString::try_from(text)
         .map_err(|_| fail(exit::USAGE, format!("{text:?} is longer than 64 bytes")))
+}
+
+fn machine_name(text: &str) -> anyhow::Result<BoundedString<64>> {
+    if !is_machine_name(text) {
+        return Err(fail(
+            exit::USAGE,
+            format!(
+                "{text:?} cannot name a machine: use letters, digits, spaces and . _ - @, \
+                 starting with a letter or a digit"
+            ),
+        ));
+    }
+    name_of(text)
+}
+
+/// A group's name never reaches a script: only what would break a line is refused.
+fn group_name(text: &str) -> anyhow::Result<BoundedString<64>> {
+    if text.trim().is_empty() || crate::ui::clean(text) != text {
+        return Err(fail(
+            exit::USAGE,
+            format!("{text:?} cannot name a group: it is empty or holds control characters"),
+        ));
+    }
+    name_of(text)
 }
 
 fn roster_path(ctx: &Ctx, group: &KeyId) -> anyhow::Result<PathBuf> {
@@ -815,6 +851,7 @@ async fn newest_roster(
 }
 
 async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
+    let group_name = group_name(name)?;
     let seed = config::fresh_key()?.to_bytes();
     let key = SigningKey::derive(&seed, KEY_GROUP);
     let group = key.id();
@@ -825,12 +862,12 @@ async fn create(name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let roster = Roster {
         version: PROTO_VERSION,
         group,
-        name: name_of(name)?,
+        name: group_name,
         revision: 1,
         members: vec![Member {
             id: me,
             key: node.key_id(),
-            name: name_of("first keeper")?,
+            name: machine_name("first keeper")?,
             worker: true,
             store: false,
             keeper_rank: Some(0),
@@ -937,6 +974,7 @@ async fn invite(
     keeper: bool,
     ctx: &Ctx,
 ) -> anyhow::Result<ExitCode> {
+    let name = machine_name(name)?;
     let mut link = parse_link(link_text)?;
     let (id, key) = parse_machine(id)?;
     let key = key.ok_or_else(|| {
@@ -945,7 +983,6 @@ async fn invite(
             "give the full machine id that `nuee id` prints (<id>.<signing key>)",
         )
     })?;
-    let name = name_of(name)?;
     let roster = change_roster(&link, ctx, |members| {
         add_member(members, id, key, name, keeper)
     })
@@ -1008,8 +1045,8 @@ async fn host(
     out: &std::path::Path,
     ctx: &Ctx,
 ) -> anyhow::Result<ExitCode> {
+    let name = machine_name(name)?;
     let mut link = parse_link(link_text)?;
-    let name = name_of(name)?;
     if out.read_dir().is_ok_and(|mut d| d.next().is_some()) {
         return Err(fail(
             exit::USAGE,
@@ -1084,11 +1121,11 @@ async fn host(
 
 /// Adds a member that does no work and can only submit jobs, and prints its key once.
 async fn ci_key(link_text: &str, name: &str, ctx: &Ctx) -> anyhow::Result<ExitCode> {
+    let name = machine_name(name)?;
     let link = parse_link(link_text)?;
     let key = config::fresh_key()?;
     let id = key.public();
     let key_id = NodeKey::new(key.clone()).key_id();
-    let name = name_of(name)?;
     let roster = change_roster(&link, ctx, |members| {
         members.push(Member {
             id,
@@ -1270,7 +1307,8 @@ async fn show_status(net: &Net, link: &GroupLink, watch: bool, ctx: &Ctx) -> any
             eprint!("\x1b[2J\x1b[H");
         }
         for line in status_lines(&roster, link, leader, overview.as_ref()) {
-            ctx.ui.say(&line);
+            // A roster written by an older version can hold any name.
+            ctx.ui.say(&crate::ui::clean(&line));
         }
     }
     Ok(leader.is_some())
@@ -1573,8 +1611,10 @@ async fn up(args: UpArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         if leader == me {
             net.close().await;
             ctx.close_nets().await;
-            ctx.ui
-                .say(&format!("coordinating the group {}", roster.name));
+            ctx.ui.say(&format!(
+                "coordinating the group {}",
+                crate::ui::clean(roster.name.as_str())
+            ));
             let group_dir = roster_path(ctx, &link.group)?
                 .parent()
                 .map(std::path::Path::to_path_buf)

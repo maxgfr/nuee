@@ -32,6 +32,9 @@ The creator adds it (`--keeper` lets it coordinate later, and prints a link that
 nuee group invite - 5b4e4a16f96e1dcf....9c03e1a7d2b4f8e6... --name alice-laptop --keeper
 ```
 
+A machine's name holds letters and digits of any alphabet, spaces and `. _ - @`. A roster from an
+older version that holds another name keeps working; the name is shown escaped.
+
 Then that machine stays in the group until Ctrl-C:
 
 ```sh

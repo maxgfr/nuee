@@ -434,6 +434,17 @@ struct Check {
     disputed: bool,
 }
 
+/// A machine that `new` adds or renames with a name that a client would refuse. Names already
+/// on the roster stay, so that a group made by an older version can still change.
+fn bad_new_name(old: &Roster, new: &Roster) -> Option<String> {
+    new.members
+        .iter()
+        .filter(|m| old.member(&m.id).is_none_or(|o| o.name != m.name))
+        .map(|m| m.name.as_str())
+        .find(|name| !super::group::is_machine_name(name))
+        .map(str::to_owned)
+}
+
 impl JobRecord {
     /// Applies what the coordinator says of a task; returns whether the record changed.
     fn note(&mut self, e: &Event) -> bool {
@@ -1555,6 +1566,13 @@ impl Anchor {
         let replaces = current.open(&g.id).is_ok_and(|c| new.replaces(&c));
         if !replaces {
             return err(409, "this anchor already has this roster or a newer one");
+        }
+        if let Some(name) = current
+            .open(&g.id)
+            .ok()
+            .and_then(|c| bad_new_name(&c, &new))
+        {
+            return err(400, format!("{name:?} cannot name a machine"));
         }
         // A keeper that took over stays until the roster really moves the role elsewhere.
         let me = self.net.id();
@@ -3055,6 +3073,39 @@ mod tests {
             failed: 0,
             results: None,
         }
+    }
+
+    fn roster(revision: u64, names: &[&str]) -> Roster {
+        let mut members = BoundedVec::new();
+        for (seed, name) in (1u8..).zip(names) {
+            members
+                .push(member(seed, name, true, (seed == 1).then_some(0)))
+                .expect("room");
+        }
+        Roster {
+            version: nuee_proto::PROTO_VERSION,
+            group: nuee_proto::SigningKey::derive(&[9; 32], nuee_proto::KEY_GROUP).id(),
+            name: BoundedString::try_from("team").expect("name"),
+            revision,
+            members,
+        }
+    }
+
+    #[test]
+    fn a_roster_cannot_bring_a_name_that_is_not_one() {
+        let odd = "x\n#$(id)";
+        let old = roster(1, &["a", odd]);
+        assert_eq!(bad_new_name(&old, &roster(2, &["a", odd, "c"])), None);
+        assert_eq!(bad_new_name(&old, &roster(2, &["a"])), None);
+        assert_eq!(
+            bad_new_name(&old, &roster(2, &["a", odd, "$(id)"])),
+            Some("$(id)".to_owned())
+        );
+        assert_eq!(
+            bad_new_name(&old, &roster(2, &[odd])),
+            Some(odd.to_owned()),
+            "renamed"
+        );
     }
 
     /// What a restart takes as settled: only what the coordinator confirmed.

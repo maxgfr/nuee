@@ -828,6 +828,58 @@ fn the_mcp_server_lists_its_tools_and_refuses_unknown_ones() {
     assert_eq!(replies[3]["error"]["code"], -32601);
 }
 
+/// A group made by `owner`, and its link.
+fn new_group(owner: &Node, relay: &str) -> String {
+    let mut create = owner.with_relay(relay);
+    create.args(["group", "create", "team"]);
+    let (status, out) = finish(create);
+    assert!(status.success(), "group create failed: {out:?}");
+    named(&out, "link")["link"]
+        .as_str()
+        .expect("link")
+        .to_owned()
+}
+
+/// The bytes of the only roster kept by `node`.
+fn roster_bytes(node: &Node) -> Vec<u8> {
+    let group = std::fs::read_dir(node.path().join("data/groups"))
+        .expect("groups")
+        .next()
+        .expect("one group")
+        .expect("entry");
+    std::fs::read(group.path().join("roster.bin")).expect("roster")
+}
+
+/// `install.sh` runs as root: a machine's name must not be able to add a command to it.
+#[test]
+fn a_name_that_holds_a_command_is_refused() {
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let (owner, other) = (Node::new(), Node::new());
+    let link = new_group(&owner, &relay);
+    let before = roster_bytes(&owner);
+    let machine = other.machine();
+    let out_dir = owner.path().join("server");
+    for name in ["x\ntouch /tmp/owned", "x\rid", "$(id)", "-o", " x", ""] {
+        let name = format!("--name={name}");
+        for args in [
+            vec!["host", &link, &name],
+            vec!["invite", &link, &machine, &name],
+            vec!["ci-key", &link, &name],
+        ] {
+            let mut cmd = owner.with_relay(&relay);
+            cmd.arg("group").args(&args);
+            if args[0] == "host" {
+                cmd.arg("-o").arg(&out_dir);
+            }
+            let (status, _) = finish(cmd);
+            assert_eq!(status.code(), Some(2), "{args:?}");
+        }
+    }
+    assert!(!out_dir.exists());
+    assert_eq!(roster_bytes(&owner), before, "the roster did not change");
+}
+
 /// `group host` adds a keeper whose key is only in the files it writes: a machine given that
 /// key by the install script joins as that keeper, and `group status` shows it on line.
 #[test]

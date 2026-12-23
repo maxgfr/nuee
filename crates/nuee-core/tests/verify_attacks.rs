@@ -319,3 +319,63 @@ fn a_peer_failing_most_tasks_stops_getting_the_job() {
     }
     assert_eq!(failed, 4, "leases stop after the failure rate is judged");
 }
+
+/// The check that catches a cheater can be the last thing a job waits for: its other outputs
+/// must be withdrawn before the job counts as done.
+#[test]
+fn a_job_is_not_done_while_a_banned_peer_still_has_outputs_in_it() {
+    let tasks = 4;
+    let mut caught = 0;
+    // Which tasks are sampled depends on the seed.
+    for seed in 0..32 {
+        let mut c = Coordinator::new(
+            CoordinatorConfig {
+                local_slots: 0,
+                verify_slots: 1,
+                seed,
+                ..CoordinatorConfig::default()
+            },
+            Box::new(key(0)),
+        );
+        submit(&mut c, VerifyMode::Sample, 250, 0, tasks);
+        let a = key(1).public();
+        c.admitted(0, a, caps(), key(1).verify_key());
+        for now in 0..u64::from(tasks) {
+            let lease = leases(&c.handle(now, a, Msg::Want { slots: 1 }), a);
+            let lease = lease.first().expect("a lease").lease;
+            c.handle(now, a, result(1, lease, b"forged".to_vec()));
+        }
+        let run = local_runs(&c.local_slots(20, 1));
+        let Some(run) = run.first() else {
+            continue; // Nothing was sampled this time.
+        };
+        let out = c.local_done(21, run.lease, Outcome::Ok(truth(&bytes(&run.input))));
+        assert_eq!(banned(&out), vec![a]);
+        assert!(
+            !job_done(&out),
+            "seed {seed}: {} forged outputs are left",
+            tasks - 1
+        );
+        caught += 1;
+
+        // An honest peer does them again, and only then is the job over.
+        let b = key(2).public();
+        c.admitted(22, b, caps(), key(2).verify_key());
+        let mut done = false;
+        let mut now = 23;
+        while !done {
+            let mut out = c.handle(now, b, Msg::Want { slots: 1 });
+            for l in leases(&out, b) {
+                out.extend(c.handle(now, b, result(2, l.lease, truth(&bytes(&l.input)))));
+            }
+            out.extend(c.local_slots(now, 1));
+            for l in local_runs(&out) {
+                out.extend(c.local_done(now, l.lease, Outcome::Ok(truth(&bytes(&l.input)))));
+            }
+            done = job_done(&out);
+            now += 1;
+            assert!(now < 200, "the job never ends");
+        }
+    }
+    assert!(caught > 8, "caught in {caught} runs only");
+}

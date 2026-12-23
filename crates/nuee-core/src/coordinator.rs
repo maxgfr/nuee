@@ -1523,7 +1523,7 @@ impl Coordinator {
         if r.need_local {
             self.local_verify.push_back((job, task));
         }
-        self.after_change(job, task, before);
+        self.record_change(job, task, before);
         for s in r.suspects {
             self.suspect(job, s);
         }
@@ -1532,6 +1532,8 @@ impl Coordinator {
                 self.ban(b);
             }
         }
+        // Only now: the job may still hold other outputs of a peer this result exposed.
+        self.check_job_done(job);
     }
 
     /// No ban without a coordinator recompute: a peer in a disagreement nobody could
@@ -1559,6 +1561,12 @@ impl Coordinator {
 
     /// Emits what changed on a task and keeps counters, queue and job state in sync.
     fn after_change(&mut self, job: u32, task: u32, before: Snapshot) {
+        self.record_change(job, task, before);
+        self.check_job_done(job);
+    }
+
+    /// [`Self::after_change`] without looking whether the job is over.
+    fn record_change(&mut self, job: u32, task: u32, before: Snapshot) {
         let now = self.now;
         let Some(j) = self.jobs.get_mut(&job) else {
             return;
@@ -1627,7 +1635,6 @@ impl Coordinator {
             p.done += 1;
         }
         self.ensure_queued(job, task);
-        self.check_job_done(job);
     }
 
     fn check_job_done(&mut self, job: u32) {

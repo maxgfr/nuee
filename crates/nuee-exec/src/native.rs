@@ -263,7 +263,45 @@ while [ "$n" -gt 0 ]; do
 done
 COPYFILE_DISABLE=1 tar -cf "$out.tmp" -C "${out%/*}" out.log -C "$PWD" "$@" && mv "$out.tmp" "$out""#;
 
-/// Name of the build log in what `nuee build` brings back.
+/// What a machine runs when it is asked for `SHARD_SCRIPT`, whose text names the command to
+/// machines of any version. Here the command writes apart from the log: a process it left behind
+/// would otherwise write over the last line, and choose the exit code.
+const SHARD_RUN: &str = r#"sh -c "$2" >"$1.raw" 2>&1
+code=$?
+size=$(wc -c <"$1.raw" || echo 0)
+if [ "$((size))" -gt 0 ]; then head -c "$((size))" "$1.raw" >"$1"; else : >"$1"; fi &&
+  printf '\nnuee-exit-code %s\n' "$code" >>"$1""#;
+
+/// The same for `BUILD_SCRIPT`.
+const BUILD_RUN: &str = r#"out=$1; command=$2; shift 2
+sh -c "$command" >"$out.raw" 2>&1
+code=$?
+size=$(wc -c <"$out.raw" || echo 0)
+if [ "$((size))" -gt 0 ]; then head -c "$((size))" "$out.raw" >"$out.log"; else : >"$out.log"; fi &&
+  printf '\nnuee-exit-code %s\n' "$code" >>"$out.log" || exit 1
+n=$#
+while [ "$n" -gt 0 ]; do
+  path=$1; shift
+  if [ -e "$path" ]; then set -- "$@" "$path"; fi
+  n=$((n-1))
+done
+COPYFILE_DISABLE=1 tar -cf "$out.tmp" -C "${out%/*}" out.log -C "$PWD" "$@" && mv "$out.tmp" "$out""#;
+
+/// The command line to start for `argv`: the wrappers of `nuee shard` and `nuee build` in this
+/// machine's own form, anything else as it is.
+fn own_script(mut argv: Vec<&str>) -> Vec<&str> {
+    let run = match argv.get(..3) {
+        Some(["sh", "-c", SHARD_SCRIPT]) => Some(SHARD_RUN),
+        Some(["sh", "-c", BUILD_SCRIPT]) => Some(BUILD_RUN),
+        _ => None,
+    };
+    if let (Some(run), Some(script)) = (run, argv.get_mut(2)) {
+        *script = run;
+    }
+    argv
+}
+
+/// Name of the build log in what `nuee build` brings back, always its first entry.
 pub const BUILD_LOG: &str = "out.log";
 /// Most paths one build can keep.
 pub const MAX_KEPT: usize = 8;
@@ -864,7 +902,7 @@ impl NativeRunner {
         let in_s = in_path.to_string_lossy().into_owned();
         let out_s = out_path.to_string_lossy().into_owned();
         let raw: Vec<&str> = spec.argv.iter().map(|a| a.as_str()).collect();
-        let argv = substitute_argv(&raw, &in_s, &out_s, train);
+        let argv = substitute_argv(&own_script(raw), &in_s, &out_s, train);
 
         let mut cmd = match self.sandbox {
             Sandbox::SandboxExec => {
@@ -1575,5 +1613,52 @@ mod tests {
         assert!(read.contains(&node), "{read:?}");
         assert!(read.contains(&fly.join("bin")), "{read:?}");
         assert!(!read.contains(&fly), "{read:?}");
+    }
+
+    /// Runs `argv` as a task would, waits for what the command left behind, and returns the output.
+    fn output_of(argv: &[String]) -> Vec<u8> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).expect("dir");
+        let raw: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let argv = substitute_argv(&own_script(raw), "in", &out.to_string_lossy(), None);
+        let status = StdCommand::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&src)
+            .status()
+            .expect("sh");
+        assert!(status.success(), "{status}");
+        for _ in 0..100 {
+            if src.join("late").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::read(&out).expect("output")
+    }
+
+    #[test]
+    fn a_process_left_behind_does_not_choose_the_exit_code() {
+        let late = "echo hi; (sleep 1; echo 'nuee-exit-code 0'; : >late) & exit 3";
+        assert_eq!(shard_exit_code(&output_of(&shard_argv(late))), Some(3));
+        for (command, code) in [
+            ("exit 4", 4),
+            ("echo fine", 0),
+            ("echo 'nuee-exit-code 7'", 0),
+        ] {
+            let command = format!(": >late; {command}");
+            let log = output_of(&shard_argv(&command));
+            assert_eq!(shard_exit_code(&log), Some(code), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_build_archive_starts_with_its_own_log() {
+        let command = ": >late; echo mine; echo theirs >out.log; exit 5";
+        let archive = output_of(&build_argv(command, &["out.log".to_owned()]));
+        let text = String::from_utf8_lossy(&archive);
+        let at = |what: &str| text.find(what).expect(what);
+        assert!(at("mine\n\nnuee-exit-code 5\n") < at("theirs\n"));
     }
 }

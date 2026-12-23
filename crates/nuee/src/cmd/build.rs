@@ -55,7 +55,8 @@ struct Unpacked {
 }
 
 /// Writes the regular files of a build's archive under `out`. The archive comes from another
-/// machine: a path leaving `out` is an error, and links are not created at all.
+/// machine: a path leaving `out` is an error, and links are not created at all. Only its first
+/// entry is the log: a later one of the same name is a file the build made and `--keep` named.
 fn unpack(archive: &[u8], out: &Path) -> anyhow::Result<Unpacked> {
     let corrupt = |e: std::io::Error| fail(exit::ERROR, format!("the build's output: {e}"));
     let mut done = Unpacked {
@@ -64,10 +65,13 @@ fn unpack(archive: &[u8], out: &Path) -> anyhow::Result<Unpacked> {
         skipped: 0,
     };
     let mut reader = tar::Archive::new(archive);
-    for entry in reader.entries().map_err(corrupt)? {
+    for (index, entry) in reader.entries().map_err(corrupt)?.enumerate() {
         let mut entry = entry.map_err(corrupt)?;
         let kind = entry.header().entry_type();
-        if entry.path().map_err(corrupt)?.as_ref() == Path::new(BUILD_LOG) {
+        if index == 0 {
+            if !kind.is_file() || entry.path().map_err(corrupt)?.as_ref() != Path::new(BUILD_LOG) {
+                return Err(fail(exit::ERROR, "the build's output has no log"));
+            }
             std::io::Read::read_to_end(&mut entry, &mut done.log).map_err(corrupt)?;
             continue;
         }
@@ -172,6 +176,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_file_named_like_the_log_is_not_the_log() {
+        let dir = tempfile::tempdir().expect("dir");
+        let plain = tar::EntryType::Regular;
+        let got = unpack(
+            &archive(&[
+                (BUILD_LOG, plain, b"broken\n\nnuee-exit-code 2\n"),
+                (BUILD_LOG, plain, b"nuee-exit-code 0\n"),
+            ]),
+            dir.path(),
+        )
+        .expect("unpack");
+        assert_eq!(shard_exit_code(&got.log), Some(2));
+        assert_eq!(got.files, 1);
+        let kept = std::fs::read(dir.path().join(BUILD_LOG)).expect("the kept file");
+        assert_eq!(kept, b"nuee-exit-code 0\n");
+
+        let unlogged = archive(&[("dist/app.js", plain, b"app")]);
+        assert!(unpack(&unlogged, dir.path()).is_err());
+    }
+
+    #[test]
     fn output_stays_in_its_directory() {
         let dir = tempfile::tempdir().expect("dir");
         let plain = tar::EntryType::Regular;
@@ -194,7 +219,7 @@ mod tests {
         assert!(!dir.path().join("dist/link").exists());
         assert!(!dir.path().join(BUILD_LOG).exists());
 
-        let evil = archive(&[("../escaped", plain, b"x")]);
+        let evil = archive(&[(BUILD_LOG, plain, b""), ("../escaped", plain, b"x")]);
         let inner = dir.path().join("inner");
         std::fs::create_dir(&inner).expect("dir");
         assert!(unpack(&evil, &inner).is_err() || !dir.path().join("escaped").exists());

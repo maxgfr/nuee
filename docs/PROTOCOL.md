@@ -320,7 +320,7 @@ refuse anything above them whatever the manifest says (`nuee-core::worker`).
 <base>#/<K>/<PAYLOAD>
 ```
 
-`base` defaults to `https://maxgfr.github.io/nuee/` and is configurable. `K` is one letter:
+`base` defaults to `https://nuee.maxgfr.fr/` and is configurable. `K` is one letter:
 
 | K | Body | Fields |
 |---|---|---|

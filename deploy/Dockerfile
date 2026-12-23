@@ -30,7 +30,7 @@ FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57
 LABEL org.opencontainers.image.title="nuee" \
       org.opencontainers.image.description="Nuée anchor: persistent coordinator, relay, durable store and gateway" \
       org.opencontainers.image.source="https://github.com/maxgfr/nuee" \
-      org.opencontainers.image.url="https://maxgfr.github.io/nuee/" \
+      org.opencontainers.image.url="https://nuee.maxgfr.fr/" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY --from=builder /out/nuee /nuee
 COPY --from=builder --chown=65532:65532 /out/app /app

@@ -17,7 +17,7 @@ task at a time.
 
 ```console
 $ nuee run demo:mandelbrot-gpu
-https://maxgfr.github.io/nuee/#/J/AF7...
+https://nuee.maxgfr.fr/#/J/AF7...
 fingerprint 🐸 🚢 🎃 🐯 🗼 🎁  (compare with the screen of whoever joins)
 image: nuee-out/mandelbrot-gpu/mandelbrot.ppm
 done: 256 tasks, results in nuee-out/mandelbrot-gpu/results.json
@@ -104,7 +104,7 @@ $ nuee embed notes/
 2 chunks in 1 tasks
 checking the embedding model (downloaded once, about 90 MB)
 embedding locally with all-MiniLM-L6-v2 on the cpu
-https://maxgfr.github.io/nuee/#/J/AFN...
+https://nuee.maxgfr.fr/#/J/AFN...
 fingerprint 🎆 🔥 🍲 🥖 🦖 🍔  (compare with the screen of whoever joins)
 1 tasks, verify Sample, 1 local slots, outputs in nuee-out/embed
 2 vectors: nuee-out/embed/vectors.f32 (nuee-out/embed/meta.jsonl)

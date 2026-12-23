@@ -10,7 +10,7 @@ On the machine that creates it:
 
 ```console
 $ nuee group create "lab"
-https://maxgfr.github.io/nuee/#/G/AAQ...
+https://nuee.maxgfr.fr/#/G/AAQ...
 fingerprint 🚑 🍋 🚂 🌾 🚲 🧄
 $ nuee group up -            # link on stdin; this machine coordinates
 ```

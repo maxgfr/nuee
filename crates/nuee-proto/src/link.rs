@@ -9,7 +9,7 @@ use crate::limits::MAX_LINK_PROVIDERS;
 use crate::msg::{Provider, decode_with_limit, encode_with_limit};
 
 /// Base URL used when none is configured.
-pub const DEFAULT_BASE: &str = "https://maxgfr.github.io/nuee/";
+pub const DEFAULT_BASE: &str = "https://nuee.maxgfr.fr/";
 /// Current link format version.
 pub const LINK_VERSION: u8 = 2;
 const CHECKSUM_LEN: usize = 4;

@@ -12,7 +12,7 @@ Nuée moves files the same way it moves compute: through a link. There are three
 
 ```console
 $ nuee share report.pdf photos/
-https://maxgfr.github.io/nuee/#/F/AEA...
+https://nuee.maxgfr.fr/#/F/AEA...
 serving 48213990 bytes (encrypted) until Ctrl-C
 
 $ nuee get -o downloads/ -        # paste the link on stdin
@@ -69,9 +69,9 @@ nuee share archive.bin --replicas 2 --on -
 Real output of `nuee share --replicas 2 --on -` (QR codes left out):
 
 ```console
-https://maxgfr.github.io/nuee/#/F/AEAQM7…       the file link, served by this machine
+https://nuee.maxgfr.fr/#/F/AEAQM7…       the file link, served by this machine
 waiting for the swarm to place the copies (Ctrl-C skips the wait)
-https://maxgfr.github.io/nuee/#/F/AEB3TT…       the durable link, naming the holders
+https://nuee.maxgfr.fr/#/F/AEB3TT…       the durable link, naming the holders
 serving 301957 bytes (encrypted) until Ctrl-C
 ```
 

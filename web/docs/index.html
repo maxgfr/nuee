@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#2f3a48" media="(prefers-color-scheme: dark)">
 <meta name="description" content="Nuée documentation: how a link becomes a private compute and file swarm, the browser page, every nuee command, verification, security and limits.">
 <title>Documentation · Nuée</title>
-<link rel="canonical" href="https://maxgfr.github.io/nuee/docs/">
+<link rel="canonical" href="https://nuee.maxgfr.fr/docs/">
 <link rel="icon" href="../icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
 <link rel="stylesheet" href="../styles/tokens.css">
@@ -101,7 +101,7 @@ selftest ok</code></pre>
 <p>Launch the fractal demo:</p>
 <pre class="command"><code>nuee run demo:mandelbrot</code></pre>
 <p>It prints a QR code, then the link and the fingerprint once the relay is reachable, and a progress line while peers work. A run with one <code>nuee join</code> worker, on an Apple M5 with a local relay, printed (QR code, path prefix and most progress lines left out):</p>
-<pre class="output"><code>https://maxgfr.github.io/nuee/#/J/AGG7I54LT3RYDIITQGUZBA6F…
+<pre class="output"><code>https://nuee.maxgfr.fr/#/J/AGG7I54LT3RYDIITQGUZBA6F…
 fingerprint 🗻 🎃 💧 🎣 🍉 🥐  (compare with the screen of whoever joins)
 256 tasks, verify Sample, 5 local slots, outputs in …/nuee-out/mandelbrot
 waiting for 1 peer(s) to join
@@ -261,7 +261,7 @@ nuee group get - photos -o ./back</code></pre>
 <p>Who sees which IP address: the relay operator sees the address of every peer connected to it, and when two command-line peers connect directly they see each other’s address. Other peers never see a browser’s address, except when the presenter turns on direct browser connections (WebRTC): then the presenter’s page and each participant who accepts see each other’s address. The default relays are run by n0 for development and hobby use; for anything else run your own with <code>nuee relay</code> or <code>nuee serve --anchor</code>.</p>
 
 <h3 id="link"><a href="#link">The link is a capability</a></h3>
-<p>A link looks like <code>https://maxgfr.github.io/nuee/#/J/AGG7…</code>. Everything after <code>#</code> is the fragment, which browsers never send to the web server, so GitHub Pages never sees it. The letter says what the link is:</p>
+<p>A link looks like <code>https://nuee.maxgfr.fr/#/J/AGG7…</code>. Everything after <code>#</code> is the fragment, which browsers never send to the web server, so GitHub Pages never sees it. The letter says what the link is:</p>
 <table>
   <thead><tr><th scope="col">Letter</th><th scope="col">Link</th><th scope="col">Carries</th></tr></thead>
   <tbody>
@@ -391,7 +391,7 @@ lr-3e-3  ok           0.2s  local            0.8900
 <h3 id="storage"><a href="#storage">Files and durable storage</a></h3>
 <p><code>nuee share</code> archives files and folders, encrypts the archive with <a href="https://github.com/maxgfr/pqbox">pqbox</a> before it leaves the machine (file names included), and serves it until Ctrl-C:</p>
 <pre class="command"><code>nuee share report.txt photos/</code></pre>
-<pre class="output"><code>https://maxgfr.github.io/nuee/#/F/AEAX7AQR4ZTK…
+<pre class="output"><code>https://nuee.maxgfr.fr/#/F/AEAX7AQR4ZTK…
 serving 304467 bytes (encrypted) until Ctrl-C</code></pre>
 <pre class="command"><code>nuee get -o dl/ -</code></pre>
 <pre class="output"><code>dl/report.txt
@@ -404,9 +404,9 @@ dl/photos/b.jpg
 <pre class="command"><code>nuee run demo:mandelbrot --local-slots 0 --wait-peers 16</code></pre>
 <pre class="command"><code>nuee join - --slots 1 --store 64MiB</code></pre>
 <pre class="command"><code>nuee share archive.bin --replicas 2 --on -</code></pre>
-<pre class="output"><code>https://maxgfr.github.io/nuee/#/F/AEA5ON4YA5NG…
+<pre class="output"><code>https://nuee.maxgfr.fr/#/F/AEA5ON4YA5NG…
 waiting for the swarm to place the copies (Ctrl-C skips the wait)
-https://maxgfr.github.io/nuee/#/F/AEBTOIQRMLDW…
+https://nuee.maxgfr.fr/#/F/AEBTOIQRMLDW…
 serving 301925 bytes (encrypted) until Ctrl-C</code></pre>
 <p>Hand out the second link, the durable one: its providers are the holders. Members print <code>offering 64 MiB of storage, 0 MiB in use</code> and only ever receive ciphertext; the coordinator never gets the key either. With the sharer stopped and one holder killed, this still worked:</p>
 <pre class="command"><code>nuee get '&lt;durable link&gt;' --on '&lt;swarm link&gt;' -o dl3</code></pre>
@@ -450,7 +450,7 @@ done: 10 rounds, model in nuee-out/toy-trainer/checkpoint-10.safetensors</code><
 <h3 id="hosting"><a href="#hosting">Services and sites</a></h3>
 <p><code>nuee expose</code> puts a local TCP service behind a link; it only ever connects to <code>127.0.0.1</code> on that port, so the tunnel cannot reach anything else on your network. It warns when nothing listens yet:</p>
 <pre class="command"><code>nuee expose 18000</code></pre>
-<pre class="output"><code>https://maxgfr.github.io/nuee/#/X/AG7F53MK5YWD…
+<pre class="output"><code>https://nuee.maxgfr.fr/#/X/AG7F53MK5YWD…
 fingerprint 🐸 🍯 🧊 🌙 🏏 🌻  (compare with the screen of whoever joins)
 nothing answers on 127.0.0.1:18000 yet (Connection refused (os error 61)); clients will be refused until it does
 exposing 127.0.0.1:18000 until Ctrl-C</code></pre>
@@ -487,8 +487,8 @@ nuee shard 8 --on - -- 'npm test -- --shard={i}/{n}'</code></pre>
 <p>Nothing in Nuée needs an anchor. <code>nuee serve --anchor</code> is <code>nuee</code> on a machine that stays on: a persistent coordinator that keeps jobs across restarts, its own relay, a store member for durable copies, and an HTTP gateway for sites. Run locally with a development relay:</p>
 <pre class="command"><code>nuee serve --anchor --relay-dev --relay-bind 127.0.0.1:0 --gateway 127.0.0.1:18780</code></pre>
 <pre class="output"><code>anchor link (keep it secret: it carries the admin secret):
-https://maxgfr.github.io/nuee/#/X/AGGEAVKJMNKR…
-swarm link: https://maxgfr.github.io/nuee/#/J/AGGEAVKJMNKR…
+https://nuee.maxgfr.fr/#/X/AGGEAVKJMNKR…
+swarm link: https://nuee.maxgfr.fr/#/J/AGGEAVKJMNKR…
 fingerprint ⛽ 🐍 🍳 🐧 🍼 🍅
 gateway: http://127.0.0.1:18780
 relay: http://127.0.0.1:55873</code></pre>
@@ -602,7 +602,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
     <tr><td><code>--json</code></td><td>NDJSON events on standard output, human text on standard error</td></tr>
     <tr><td><code>--relay &lt;URL&gt;</code></td><td>use this relay instead of the public ones</td></tr>
     <tr><td><code>--relay-only</code></td><td>only talk through the relay, no direct connection</td></tr>
-    <tr><td><code>--web-base &lt;URL&gt;</code></td><td>base URL that printed links point to (default <code>https://maxgfr.github.io/nuee/</code>)</td></tr>
+    <tr><td><code>--web-base &lt;URL&gt;</code></td><td>base URL that printed links point to (default <code>https://nuee.maxgfr.fr/</code>)</td></tr>
     <tr><td><code>--config-dir &lt;DIR&gt;</code></td><td>directory of the identity key</td></tr>
     <tr><td><code>--data-dir &lt;DIR&gt;</code></td><td>directory of stored blobs and pins</td></tr>
     <tr><td><code>--ephemeral</code></td><td>throwaway in-memory identity; writes nothing</td></tr>
@@ -638,7 +638,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
 </table>
 <h3 id="json"><a href="#json">NDJSON events</a></h3>
 <p>With <code>--json</code>, each line on standard output is one JSON object whose <code>event</code> field names it, for example:</p>
-<pre class="output"><code>{"event":"link","fingerprint":["🗻","🎃","💧","🎣","🍉","🥐"],"kind":"job","link":"https://maxgfr.github.io/nuee/#/J/AGG7…"}
+<pre class="output"><code>{"event":"link","fingerprint":["🗻","🎃","💧","🎣","🍉","🥐"],"kind":"job","link":"https://nuee.maxgfr.fr/#/J/AGG7…"}
 {"agent":"nuee-cli/0.0.0","event":"peer","id":"dfbe5bcc…c896ec","slots":5,"state":"joined"}
 {"code":7,"event":"error","message":"interrupted; 0 of 256 outputs kept in … (run again to resume)"}</code></pre>
 <table class="ref">

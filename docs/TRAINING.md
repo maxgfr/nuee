@@ -34,7 +34,7 @@ compiles to wasm32, so the web page can coordinate a run too.
 
 ```console
 $ nuee train demo:train --wait-peers 2
-https://maxgfr.github.io/nuee/#/J/AFBUZN…
+https://nuee.maxgfr.fr/#/J/AFBUZN…
 fingerprint 🍭 🎽 🌾 🥤 🧀 💈  (compare with the screen of whoever joins)
 round 1/10  loss 2.069  accepted 4  rejected 0
 round 2/10  loss 1.400  accepted 4  rejected 0

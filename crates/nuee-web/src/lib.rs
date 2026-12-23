@@ -370,7 +370,7 @@ mod tests {
     use super::*;
     use nuee_proto::{BoundedString, JobLink, SecretKey};
 
-    const SMOKE_LINK: &str = "https://maxgfr.github.io/nuee/#/J/ALVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCY7TOCE2CPT2Z4TEQMJKXF7IC3ZA5GTEILKJG3MRG3SHIT5P3L52RDJUHI5DQOM5C6L3SMVWGC6JOMV4GC3LQNRSS433SM4XQCAQDAQCQMBYIBEFAWDANBYHRARJCGGPA";
+    const SMOKE_LINK: &str = "https://nuee.maxgfr.fr/#/J/ALVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCY7TOCE2CPT2Z4TEQMJKXF7IC3ZA5GTEILKJG3MRG3SHIT5P3L52RDJUHI5DQOM5C6L3SMVWGC6JOMV4GC3LQNRSS433SM4XQCAQDAQCQMBYIBEFAWDANBYHRARJCGGPA";
 
     const SMOKE_PEER: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
 
@@ -391,7 +391,7 @@ mod tests {
             relay,
             secret,
         })
-        .to_url("https://maxgfr.github.io/nuee/")
+        .to_url("https://nuee.maxgfr.fr/")
     }
 
     /// The smoke test of the generated package (`web/test/pkg-smoke.test.mjs`) hard-codes

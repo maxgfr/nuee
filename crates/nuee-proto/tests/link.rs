@@ -50,7 +50,7 @@ fn all_links() -> Vec<Link> {
 fn roundtrip_every_kind_and_form() {
     for link in all_links() {
         let url = link.to_url(DEFAULT_BASE);
-        assert!(url.starts_with("https://maxgfr.github.io/nuee/#/"));
+        assert!(url.starts_with("https://nuee.maxgfr.fr/#/"));
         let payload = url.rsplit('/').next().unwrap();
         assert!(
             payload
@@ -66,6 +66,9 @@ fn roundtrip_every_kind_and_form() {
         let local = link.to_url("http://127.0.0.1:8080/");
         assert!(local.starts_with("http://127.0.0.1:8080/#/"));
         assert_eq!(Link::parse(&local).unwrap(), link);
+        // The address of the site before it had its own domain: links shared then still open.
+        let old = link.to_url("https://maxgfr.github.io/nuee/");
+        assert_eq!(Link::parse(&old).unwrap(), link);
     }
 }
 

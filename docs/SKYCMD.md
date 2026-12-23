@@ -21,7 +21,7 @@ commit `781d4c176b2d6e301d0eeb82c69781b356505ec0`.
 
 ```console
 $ nuee run demo:skycmd
-https://maxgfr.github.io/nuee/#/J/AEHTZR…
+https://nuee.maxgfr.fr/#/J/AEHTZR…
 fingerprint 🎽 🦚 ⚓ 🥌 🍪 🐍  (compare with the screen of whoever joins)
 game      runs  mean score  completion  crashes
 dodge        4        8.65        0.72        0
@@ -34,7 +34,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json
 This runs skycmd's own closed-loop simulator (`skycmd-arena`, compiled to WebAssembly) with the
 s3-pico model: 4 games × 4 seeds × 10 episodes, decision threshold τ = 0.6. The model
 (`s3-pico.gguf`) is taken from a source checkout when present, otherwise downloaded from
-`https://maxgfr.github.io/skycmd/models/s3-pico.gguf`, and refused unless its BLAKE3 is
+`https://skycmd.maxgfr.fr/models/s3-pico.gguf`, and refused unless its BLAKE3 is
 `1b0963f9…0b1d11`. Phones and laptops join from the link; the results are the same bytes
 whoever computes them, so verification is exact.
 
@@ -207,5 +207,5 @@ This job was not run here: the branch is not merged yet. Its file is checked by 
 - **`this nuee build has no embedded skycmd-arena module`.** A source build without
   `--features embed-tasks`: install a release binary, or run `scripts/build-tasks.sh` in the nuee
   checkout and run nuee from there.
-- **`cannot download https://maxgfr.github.io/skycmd/models/s3-pico.gguf`.** The machine is
+- **`cannot download https://skycmd.maxgfr.fr/models/s3-pico.gguf`.** The machine is
   offline and has no source checkout with the model; exit code 3.

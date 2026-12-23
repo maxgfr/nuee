@@ -16,7 +16,7 @@ in the guides next to it (`GPU.md`, `TRAINING.md`, `STORAGE.md`, `HOSTING.md`, `
 - **Secrets**: endpoint secret keys (and the pqbox signing keys derived from them), group keys,
   16-byte link secrets, access tokens, relay tokens.
 - **Privacy**: IP addresses and who participates in which swarm.
-- **The web origin** `maxgfr.github.io`: whatever runs there runs with the authority of the app.
+- **The web origin** `nuee.maxgfr.fr`: whatever runs there runs with the authority of the app.
 
 ## 2. Actors
 
@@ -322,7 +322,7 @@ opens keep any relay, so a local `nuee relay --dev` on `http://127.0.0.1` still 
 
 ### 4.8 Hostile hosted content
 
-Mitigations: shared sites and service responses are never rendered in the `maxgfr.github.io`
+Mitigations: shared sites and service responses are never rendered in the `nuee.maxgfr.fr`
 origin.
 
 - The console shows JSON or escaped text and offers binary as a download; HTML is never

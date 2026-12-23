@@ -48,7 +48,7 @@ export function zoomFrame(n, gpu) {
   return { ...m, iter, x0: ZOOM.x + (cx - ZOOM.x) * k - span / 2, y0: ZOOM.y + (cy - ZOOM.y) * k - span / 2, span };
 }
 export const SKYCMD = {
-  model: 'https://maxgfr.github.io/skycmd/models/s3-pico.gguf',
+  model: 'https://skycmd.maxgfr.fr/models/s3-pico.gguf',
   games: ['flappy', 'rescue', 'dodge', 'doom'],
   seeds: 8,
   episodes: 20,

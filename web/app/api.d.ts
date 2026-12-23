@@ -119,7 +119,7 @@ export class ShareSession {
 export interface NodeOptions {
   /** `'n0'` (default), `'disabled'`, or a relay URL (e2e: `http://127.0.0.1:<port>`). */
   relay?: string;
-  /** Base of produced links; default `https://maxgfr.github.io/nuee/`. */
+  /** Base of produced links; default `https://nuee.maxgfr.fr/`. */
   linkBase?: string;
 }
 

@@ -12,13 +12,13 @@ opening a port or renting a server:
   over plain HTTP for people who have nothing installed.
 
 Hosted content is treated as hostile everywhere. None of it ever runs in the
-`maxgfr.github.io` origin.
+`nuee.maxgfr.fr` origin.
 
 ## Expose and connect
 
 ```console
 $ nuee expose 8000
-https://maxgfr.github.io/nuee/#/X/AHW6NJ…
+https://nuee.maxgfr.fr/#/X/AHW6NJ…
 fingerprint 🚂 🌴 🌵 🏏 🌲 🐔  (compare with the screen of whoever joins)
 exposing 127.0.0.1:8000 until Ctrl-C
 ```
@@ -67,7 +67,7 @@ browser tab on `localhost`, or register the service on an anchor's gateway.
 
 ```console
 $ nuee site publish ./public
-https://maxgfr.github.io/nuee/#/S/AEAWH5…
+https://nuee.maxgfr.fr/#/S/AEAWH5…
 publishing 2777 bytes (encrypted) until Ctrl-C
 
 $ nuee site get -o got -          # on another machine, link on stdin
@@ -102,8 +102,8 @@ An anchor is an always-on `nuee serve --anchor`. Its setup, Docker and systemd f
 ```console
 $ nuee serve --anchor --relay-dev --relay-bind 127.0.0.1:0 --gateway 127.0.0.1:18780
 anchor link (keep it secret: it carries the admin secret):
-https://maxgfr.github.io/nuee/#/X/AECEFR…
-swarm link: https://maxgfr.github.io/nuee/#/J/AECEFR…
+https://nuee.maxgfr.fr/#/X/AECEFR…
+swarm link: https://nuee.maxgfr.fr/#/J/AECEFR…
 fingerprint 🍒 🍀 🦥 🚀 🥐 🌭
 gateway: http://127.0.0.1:18780
 relay: http://127.0.0.1:61848

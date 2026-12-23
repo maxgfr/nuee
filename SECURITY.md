@@ -23,7 +23,7 @@ otherwise.
 In scope:
 
 - the `nuee` command-line tool and every crate in this repository;
-- the web application served from `https://maxgfr.github.io/nuee/` (sources in `web/` and
+- the web application served from `https://nuee.maxgfr.fr/` (sources in `web/` and
   `crates/nuee-web`);
 - the wire protocol (`docs/PROTOCOL.md`): admission, signatures, links, manifests, bounded
   decoding;

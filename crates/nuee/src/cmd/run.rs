@@ -49,7 +49,7 @@ pub const EMBEDDED_SKYCMD_ARENA: Option<&[u8]> = None;
 /// BLAKE3 of the s3-pico decision model used by `demo:skycmd`.
 pub const S3_PICO_BLAKE3: &str = "1b0963f9f364246e01fdf2dc84b7383d95f05dda252103c4a7b9de8e2c0b1d11";
 /// Where `demo:skycmd` downloads the model when the repository copy is absent.
-pub const S3_PICO_URL: &str = "https://maxgfr.github.io/skycmd/models/s3-pico.gguf";
+pub const S3_PICO_URL: &str = "https://skycmd.maxgfr.fr/models/s3-pico.gguf";
 
 /// Verification modes on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

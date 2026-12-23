@@ -334,10 +334,7 @@ fn truncated_link_is_a_usage_error() {
     let node = Node::new();
     let out = node
         .cmd()
-        .args([
-            "get",
-            "https://maxgfr.github.io/nuee/#/F/AIBAGBAFAYDQQCIKBM",
-        ])
+        .args(["get", "https://nuee.maxgfr.fr/#/F/AIBAGBAFAYDQQCIKBM"])
         .output()
         .expect("run");
     assert_eq!(out.status.code(), Some(2));

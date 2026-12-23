@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/maxgfr/nuee"
-homepage = "https://maxgfr.github.io/nuee/"
+homepage = "https://nuee.maxgfr.fr/"
 authors = ["Maxime (maxgfr)"]
 
 [workspace.lints.rust]

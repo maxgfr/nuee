@@ -84,7 +84,7 @@ chown nuee:nuee /var/lib/nuee/config/secret.key /var/lib/nuee/group-link
 cat >/etc/systemd/system/nuee-group.service <<'UNIT'
 [Unit]
 Description=Nuée group keeper
-Documentation=https://maxgfr.github.io/nuee/docs/#groups
+Documentation=https://nuee.maxgfr.fr/docs/#groups
 Wants=network-online.target
 After=network-online.target
 

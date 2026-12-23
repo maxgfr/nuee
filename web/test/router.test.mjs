@@ -23,7 +23,7 @@ test('link routes', () => {
   assert.deepEqual(parseHash(`#/G/${P}`), { view: 'group', link: `G/${P}` });
   assert.deepEqual(parseHash(`#/N/${P}`), { view: 'site', link: `N/${P}` });
   // The Open box takes the stable link the publish page hands out, and group links.
-  assert.deepEqual(extractLink(`https://maxgfr.github.io/nuee/#/N/${P}`), { kind: 'N', link: `N/${P}` });
+  assert.deepEqual(extractLink(`https://nuee.maxgfr.fr/#/N/${P}`), { kind: 'N', link: `N/${P}` });
   assert.deepEqual(extractLink(`#/G/${P}`), { kind: 'G', link: `G/${P}` });
 });
 
@@ -39,6 +39,8 @@ test('unknown and malformed hashes', () => {
 });
 
 test('pasted links', () => {
+  assert.deepEqual(extractLink(`https://nuee.maxgfr.fr/#/J/${P}`), { kind: 'J', link: `J/${P}` });
+  // The address of the site before it had its own domain.
   assert.deepEqual(extractLink(`https://maxgfr.github.io/nuee/#/J/${P}`), { kind: 'J', link: `J/${P}` });
   assert.deepEqual(extractLink(`  #/F/${P}\n`), { kind: 'F', link: `F/${P}` });
   assert.deepEqual(extractLink(`S/${P}`), { kind: 'S', link: `S/${P}` });

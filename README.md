@@ -11,7 +11,7 @@ nuee run demo:mandelbrot
 # open the printed link (or scan the QR code) on a phone: the tab starts computing
 ```
 
-The web page is https://maxgfr.github.io/nuee/. It can join a swarm, run one, share a file or
+The web page is https://nuee.maxgfr.fr/. It can join a swarm, run one, share a file or
 open any Nuée link, with nothing to install.
 
 ## Your team's machines as its CI
@@ -51,7 +51,7 @@ always-on keeper and writes a cloud-init file to paste when creating a Linux ser
 
 See [docs/GROUPS.md](docs/GROUPS.md), including what allowing a repository means. To try it alone
 in two minutes on this repository's own tests, follow
-[this recipe](https://maxgfr.github.io/nuee/docs/#ex-try).
+[this recipe](https://nuee.maxgfr.fr/docs/#ex-try).
 
 ## Your group's files and sites, on your own machines
 
@@ -68,11 +68,11 @@ The loader serves the site, scripts and pages included, from the static host's o
 content comes from the group and is checked against its hash, and a returning visitor keeps it
 with every machine off. The group also works from Python and coding agents (`nuee mcp`).
 
-To see it with nothing installed, [host the sample site from a tab](https://maxgfr.github.io/nuee/#/publish):
+To see it with nothing installed, [host the sample site from a tab](https://nuee.maxgfr.fr/#/publish):
 the tab plays the group, gives a stable link and the loader for it. Its preview runs no script;
 the loader runs the site whole.
 
-More recipes, each run as written: [real examples](https://maxgfr.github.io/nuee/docs/#examples).
+More recipes, each run as written: [real examples](https://nuee.maxgfr.fr/docs/#examples).
 
 ## What works today
 
@@ -142,7 +142,7 @@ first, so a slower peer whose results agreed shows up only in these counters.
 
 ```console
 $ nuee run demo:mandelbrot
-https://maxgfr.github.io/nuee/#/J/AAQ...
+https://nuee.maxgfr.fr/#/J/AAQ...
 fingerprint 🚑 🍋 🚂 🌾 🚲 🧄
 peer joined: 5b1c…  (nuee-web/0.1.0)
 verified 212 · 3 peers · 38.5/s
@@ -179,7 +179,7 @@ how many tasks run at once (default: half the cores).
 
 ```console
 $ nuee share report.pdf photos/
-https://maxgfr.github.io/nuee/#/F/AAQ...
+https://nuee.maxgfr.fr/#/F/AAQ...
 serving 48213990 bytes (encrypted) until Ctrl-C
 
 $ nuee get -o downloads/ -     # link on stdin

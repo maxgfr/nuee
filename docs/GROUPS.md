@@ -179,7 +179,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: maxgfr/nuee@v0.10.5
+      - uses: maxgfr/nuee@v0.11.0
         with:
           group: ${{ secrets.NUEE_GROUP }}
           key: ${{ secrets.NUEE_KEY }}

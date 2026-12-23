@@ -29,15 +29,26 @@ class Caches {
   }
 }
 
-/** One visit to the loader at `scope`, when the group keeps `text`. Returns the page shown. */
-async function visit(/** @type {Caches} */ caches, /** @type {string} */ scope, /** @type {string} */ text) {
+/** One visit to the loader at `scope`, when the group keeps `text` as the page, and other files by
+ * name, each holding its own name. Returns the page shown.
+ * @param {Caches} caches
+ * @param {string} scope
+ * @param {string} text
+ * @param {string[]} [others] */
+async function visit(caches, scope, text, others = []) {
   const hash = Buffer.from(text).toString('hex');
   /** @type {Record<string, (args: any) => object>} */
   const ops = {
     parseLink: ({ link }) => (link === 'name' ? {} : { hash, size: text.length }),
     start: () => ({}),
     resolveName: () => ({ link: 'content' }),
-    fetchSite: () => ({ hash, files: [{ name: 'site/index.html', bytes: new TextEncoder().encode(text) }] }),
+    fetchSite: () => ({
+      hash,
+      files: [['index.html', text], ...others.map((name) => [name, name])].map(([name, content]) => ({
+        name: `site/${name}`,
+        bytes: new TextEncoder().encode(content),
+      })),
+    }),
   };
   class Worker {
     /** @type {(e: { data: object }) => void} */
@@ -110,4 +121,25 @@ test('a copy kept by an earlier loader still counts', async () => {
   await (await caches.open('nuee-meta')).put(`${BLOG}nuee-current`, new Response(JSON.stringify({ cache: old, hash })));
   assert.equal(await visit(caches, BLOG, 'blog 1'), 'blog 1');
   assert.deepEqual((await caches.keys()).filter((n) => n.startsWith('nuee-site-')), [old]);
+});
+
+test('every file keeps its own address, whatever its name holds', async () => {
+  const caches = new Caches();
+  // The address a page of the site uses for each file.
+  const addresses = {
+    'a b.txt': 'a%20b.txt',
+    'a%20b.txt': 'a%2520b.txt',
+    'why?.txt': 'why%3F.txt',
+    'c#/1.txt': 'c%23/1.txt',
+    'note:1.txt': './note:1.txt',
+    'back\\slash.txt': 'back%5Cslash.txt',
+    'tab\t.txt': 'tab%09.txt',
+    'pages/été, 1+1.txt': 'pages/été,%201+1.txt',
+  };
+  await visit(caches, BLOG, 'blog 1', Object.keys(addresses));
+  const pointer = await (await caches.open('nuee-meta')).match(`${BLOG}nuee-current`);
+  const site = await caches.open((await pointer?.json()).cache);
+  for (const [name, address] of Object.entries(addresses)) {
+    assert.equal(await (await site.match(new URL(address, BLOG).href))?.text(), name, address);
+  }
 });

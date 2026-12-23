@@ -127,6 +127,13 @@ function withLoader(bytes) {
   return out;
 }
 
+/** The address of a stored file. What a URL would read as something else than a name (`%`, `?`,
+ * `#`, `\`, blanks, a colon in the first folder) is escaped, or two files could share an address.
+ * @param {string} name */
+function address(name) {
+  return new URL(`./${name.replace(/[\x00-\x20\x7f%?#\\]/g, encodeURIComponent)}`, scope).href;
+}
+
 async function store(got) {
   const name = `nuee-site-${got.hash}${OWN}`;
   const site = await caches.open(name);
@@ -135,7 +142,7 @@ async function store(got) {
     const html = ext === 'html' || ext === 'htm';
     // A known type is never sniffed; an unknown one is left to the browser.
     const headers = MIME[ext] ? { 'content-type': MIME[ext], 'x-content-type-options': 'nosniff' } : {};
-    await site.put(new URL(file.name, scope).href, new Response(html ? withLoader(file.bytes) : file.bytes, { headers }));
+    await site.put(address(file.name), new Response(html ? withLoader(file.bytes) : file.bytes, { headers }));
   }
   const before = await current();
   await (await caches.open(META)).put(CURRENT, new Response(JSON.stringify({ cache: name, hash: got.hash })));

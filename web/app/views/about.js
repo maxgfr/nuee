@@ -16,6 +16,7 @@ export function render({ app, root }) {
       h('h1', { id: 'about-title', i18n: 'about.title' }),
       section('what', ['p1', 'p2']),
       h('p', null, h('a', { href: 'docs/', i18n: 'about.docs', i18nAttr: { href: 'nav.docsHref' } })),
+      h('p', null, h('a', { href: 'about/', i18n: 'about.page' })),
       section('privacy', ['p1', 'p2', 'p3']),
       section('security', ['p1', 'p2', 'p3']),
       section('licenses', ['p1', 'p2', 'p3', 'p4']),

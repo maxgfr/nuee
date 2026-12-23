@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Nuée : partager du calcul et des fichiers par un lien</title>
+<meta name="description" content="À qui sert Nuée, comment un calcul se répartit entre ordinateurs et téléphones, ce que chaque machine peut voir et les limites à connaître avant de partager un lien.">
+<link rel="canonical" href="https://nuee.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://nuee.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://nuee.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://nuee.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nuée">
+<meta property="og:title" content="Nuée : partager du calcul et des fichiers par un lien">
+<meta property="og:description" content="À qui sert Nuée, comment un calcul se répartit entre ordinateurs et téléphones, ce que chaque machine peut voir et les limites à connaître avant de partager un lien.">
+<meta property="og:url" content="https://nuee.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://nuee.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Nuée","url":"https://nuee.maxgfr.fr/","description":"À qui sert Nuée, comment un calcul se répartit entre ordinateurs et téléphones, ce que chaque machine peut voir et les limites à connaître avant de partager un lien.","image":"https://nuee.maxgfr.fr/og.png","applicationCategory":"DeveloperApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/nuee","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icons/favicon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#3d4a5c;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#3d4a5c 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icons/favicon.svg" alt="" width="40" height="40"><a class="name" href="../../">Nuée</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Les ordinateurs de la pièce au travail sur un même calcul</h1>
+<p>Nuée découpe un calcul en petites tâches et les distribue aux machines qui ont ouvert son lien. Un téléphone ou un ordinateur participe depuis un onglet du navigateur, sans rien installer.</p>
+<p>Les mêmes liens servent à envoyer des fichiers chiffrés, et une équipe peut lancer ses compilations et ses tests sur les machines qu&#x27;elle possède déjà.</p>
+<p><a class="open" href="../../">Ouvrir Nuée</a></p>
+<h2>Pour qui</h2>
+<p>Pour des groupes dont les membres se font confiance : une classe ou une conférence où le public participe avec son téléphone, un laboratoire, une petite équipe avec quelques ordinateurs. Le travail doit se découper en morceaux indépendants : images, simulations, évaluation d&#x27;un petit modèle, suite de tests. Nuée ne répartit pas un grand modèle de langage entre plusieurs machines. Ce n&#x27;est pas non plus une place de marché : personne ne paie et personne n&#x27;est payé.</p>
+<h2>Un premier essai</h2>
+<p>Ouvrez la page, choisissez Launch, puis la fractale. Vous obtenez un lien et un QR code. Scannez-le avec un téléphone, vérifiez que les six symboles sont les mêmes que sur l&#x27;ordinateur, choisissez le nombre de cœurs à prêter et touchez Contribute. L&#x27;image se remplit à mesure que les appareils renvoient leurs morceaux.</p>
+<p>Pour vos propres calculs, fournissez un module WebAssembly et un fichier d&#x27;entrée par tâche. Sur macOS et Linux, la commande nuee fait la même chose avec de plus gros travaux et apporte les fonctions pensées pour les équipes.</p>
+<h2>Les fichiers</h2>
+<p>Choisissez Share, déposez les fichiers et envoyez le lien. Ils sont chiffrés dans votre onglet avant d&#x27;en sortir, et l&#x27;onglet doit rester ouvert pendant les téléchargements. Un navigateur peut envoyer 256 Mo au total. La ligne de commande accepte des fichiers plus gros et peut en garder des copies chiffrées sur d&#x27;autres machines.</p>
+<h2>Compilations, tests et sites d&#x27;une équipe</h2>
+<p>Avec la ligne de commande, des machines peuvent former un groupe permanent. Chacune indique les commandes qu&#x27;elle accepte. Le groupe lance alors des compilations, découpe une suite de tests, conserve des fichiers et sert des sites statiques. Si la machine qui coordonne disparaît, une autre prend le relais après une courte attente.</p>
+<h2>Ce que les autres peuvent voir</h2>
+<ul>
+<li>Un lien est une clé. Quiconque le possède peut participer ou télécharger : ne l&#x27;envoyez qu&#x27;aux personnes concernées.</li>
+<li>Les appareils se rejoignent par un relais, qui voit leurs adresses IP et le volume échangé, sans voir le contenu.</li>
+<li>La personne qui lance un calcul en reçoit les résultats. Les participants voient les données des tâches qu&#x27;ils exécutent.</li>
+<li>Dans un navigateur, une tâche n&#x27;a accès ni au réseau, ni à vos fichiers, ni à la caméra. Vous pouvez mettre en pause ou arrêter à tout moment.</li>
+<li>La page n&#x27;a ni compte ni mesure d&#x27;audience.</li>
+</ul>
+<h2>Les limites</h2>
+<p>Un téléphone cesse de calculer quand l&#x27;onglet passe à l&#x27;arrière-plan : gardez l&#x27;écran allumé. Le navigateur doit prendre en charge WebAssembly SIMD, présent dans Safari depuis la version 16.4. Il n&#x27;y a pas encore de commande pour Windows : ces machines participent par le navigateur. Les relais par défaut sont un service gratuit de n0, prévu pour le développement et l&#x27;usage amateur. Pour le reste, installez le vôtre.</p>
+<h2>Questions</h2>
+<h3>Comment savoir qu&#x27;un participant n&#x27;a pas envoyé un faux résultat ?</h3>
+<p>La machine qui a lancé le calcul refait une partie des tâches et glisse des tâches dont elle connaît la réponse. Un appareil pris à envoyer un résultat faux est exclu et son travail est refait. Pour les tâches sur carte graphique ou avec un modèle, la comparaison admet une petite marge.</p>
+<h3>Faut-il un serveur ?</h3>
+<p>Non. Un ordinateur portable ou un onglet coordonne le calcul. Il faut un relais pour que les appareils se trouvent, et des relais publics sont utilisés par défaut.</p>
+<h3>La cryptographie a-t-elle été auditée ?</h3>
+<p>Pas par un organisme indépendant. Nuée s&#x27;appuie sur pqbox pour son chiffrement et ses signatures, et sur iroh pour les connexions. L&#x27;analyse des menaces est publiée dans le dépôt.</p>
+<h3>Est-ce gratuit ?</h3>
+<p>Oui. Nuée est un logiciel libre sous licence MIT ou Apache 2.0. L&#x27;interface et la documentation sont en anglais.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/nuee">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://ephemeral.maxgfr.fr/">Ephemeral</a>, <a href="https://skycmd.maxgfr.fr/">skycmd</a>, <a href="https://swarmdeck.maxgfr.fr/">Swarmdeck</a>.</p>
+</footer>
+</body>
+</html>

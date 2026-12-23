@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>About Nuée: compute and file sharing by link</title>
+<meta name="description" content="Who Nuée is for, how a job runs across laptops and phones, what each machine can see, and the limits to know before you share a link.">
+<link rel="canonical" href="https://nuee.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://nuee.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://nuee.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://nuee.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nuée">
+<meta property="og:title" content="About Nuée: compute and file sharing by link">
+<meta property="og:description" content="Who Nuée is for, how a job runs across laptops and phones, what each machine can see, and the limits to know before you share a link.">
+<meta property="og:url" content="https://nuee.maxgfr.fr/about/">
+<meta property="og:image" content="https://nuee.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Nuée","url":"https://nuee.maxgfr.fr/","description":"Who Nuée is for, how a job runs across laptops and phones, what each machine can see, and the limits to know before you share a link.","image":"https://nuee.maxgfr.fr/og.png","applicationCategory":"DeveloperApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/nuee","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icons/favicon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#3d4a5c;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#3d4a5c 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icons/favicon.svg" alt="" width="40" height="40"><a class="name" href="../">Nuée</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>The computers in the room, working on one job</h1>
+<p>Nuée splits a job into small tasks and hands them to the machines that opened its link. A phone or a laptop can take part from a browser tab, with nothing to install.</p>
+<p>The same links also carry encrypted files, and a team can use Nuée to run its builds and tests on machines it already owns.</p>
+<p><a class="open" href="../">Open Nuée</a></p>
+<h2>Who it is for</h2>
+<p>Groups whose members trust each other: a class or a talk where the audience joins from their phones, a lab, a small team with a few computers. The work has to split into independent pieces, such as images, simulations, evaluations of a small model or a test suite. Nuée does not split a large language model across machines, and it is not a marketplace: nobody pays or gets paid.</p>
+<h2>A first try</h2>
+<p>Open the page, choose Launch and pick the fractal. You get a link and a QR code. Scan it with a phone, check that the six symbols on the phone match those on the computer, choose how many cores to lend and tap Contribute. The image fills in as the devices send their pieces back.</p>
+<p>For your own work, provide a WebAssembly module and one input file per task. On macOS and Linux, the nuee command does the same with larger jobs and brings the features meant for teams.</p>
+<h2>Files</h2>
+<p>Choose Share, drop the files and send the link. They are encrypted in your tab before they leave it, and the tab has to stay open while people download. A browser can send up to 256 MB in total. The command line sends larger files and can keep encrypted copies on other machines.</p>
+<h2>Builds, tests and sites for a team</h2>
+<p>With the command line, machines can form a permanent group. Each one states which commands it accepts, and the group then runs builds, cuts a test suite into pieces, keeps files and serves static sites. If the coordinating machine goes away, another one takes over after a short wait.</p>
+<h2>What others can see</h2>
+<ul>
+<li>A link is a key. Whoever has it can join or download, so send it only to the people meant to have it.</li>
+<li>Devices meet through a relay, which sees their IP addresses and the amount of traffic, and not the content.</li>
+<li>Whoever starts a job receives its results. Participants see the inputs of the tasks they run.</li>
+<li>In a browser, a task has no access to the network, to your files or to the camera, and you can pause or stop at any time.</li>
+<li>The page has no account and no analytics.</li>
+</ul>
+<h2>Limits</h2>
+<p>A phone stops computing when the tab goes to the background, so keep the screen on. The browser needs WebAssembly SIMD, which Safari has since version 16.4. There is no command for Windows yet: those machines join through the browser. The default relays are a free service run by n0, meant for development and hobby use. For anything else, run your own.</p>
+<h2>Questions</h2>
+<h3>How do you know a participant did not send a wrong result?</h3>
+<p>The machine that started the job computes part of the tasks again and slips in tasks whose answer it knows. A device caught sending a wrong result is banned and its work is redone. For GPU and model tasks the comparison allows a small tolerance.</p>
+<h3>Do I need a server?</h3>
+<p>No. A laptop or a browser tab coordinates the job. A relay is needed for devices to find each other, and public ones are used by default.</p>
+<h3>Has the cryptography been audited?</h3>
+<p>Not independently. Nuée uses pqbox for its own encryption and signatures, and iroh for the connections. The threat model is published in the repository.</p>
+<h3>Is it free?</h3>
+<p>Yes. Nuée is free software under the MIT or Apache 2.0 licence. The interface and the documentation are in English.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/nuee">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://ephemeral.maxgfr.fr/">Ephemeral</a>, <a href="https://skycmd.maxgfr.fr/">skycmd</a>, <a href="https://swarmdeck.maxgfr.fr/">Swarmdeck</a>.</p>
+</footer>
+</body>
+</html>

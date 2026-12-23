@@ -183,6 +183,8 @@ function startRouter(app) {
   const main = /** @type {HTMLElement} */ (document.getElementById('main'));
   /** @type {Mounted} */
   let current = {};
+  // The title of index.html says what Nuée is: it is the one of the home page.
+  const homeTitle = document.title;
   let currentHash = location.hash;
   let token = 0;
 
@@ -214,7 +216,7 @@ function startRouter(app) {
       else a.removeAttribute('aria-current');
     }
     const heading = root.querySelector('h1');
-    document.title = heading && heading.textContent ? `${heading.textContent} · Nuée` : 'Nuée';
+    document.title = route.view !== 'home' && heading?.textContent ? `${heading.textContent} · Nuée` : homeTitle;
     // Move focus to the new content on navigation, not on the first load.
     if (mine > 1) main.focus();
   }

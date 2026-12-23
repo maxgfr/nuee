@@ -119,7 +119,7 @@ for (const [lang, file] of Object.entries(PAGES)) {
     assert.ok(csp(html), 'CSP meta missing');
     assert.equal(csp(html), csp(app));
     assert.match(html, new RegExp(`<html lang="${lang}"`));
-    assert.match(html, /<link rel="canonical" href="https:\/\/maxgfr\.github\.io\/nuee\/docs\/">/);
+    assert.match(html, /<link rel="canonical" href="https:\/\/nuee\.maxgfr\.fr\/docs\/">/);
     assert.doesNotMatch(html, /rel="alternate"/, 'no alternate language link: the page is English only');
   });
 }

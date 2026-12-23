@@ -73,12 +73,17 @@ test('index.html carries the CSP and no inline script or style', async () => {
   }
   assert.ok(!(directives.get('script-src') ?? []).includes("'unsafe-inline'"));
   assert.doesNotMatch(csp, /'unsafe-eval'|\s\*(?:\s|;|$)|cdn/i);
-  for (const s of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+  // Structured data for search engines is not a script: the browser never runs it.
+  const data = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+  assert.equal(data.length, 1);
+  assert.equal(JSON.parse(data[0]?.[1] ?? '').url, 'https://nuee.maxgfr.fr/');
+  const page = html.replace(data[0]?.[0] ?? '', '').replace('<link rel="canonical" href="https://nuee.maxgfr.fr/">', '');
+  for (const s of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
     assert.match(s[1] ?? '', /\bsrc="/, 'inline script');
     assert.equal((s[2] ?? '').trim(), '');
   }
   assert.doesNotMatch(html, /<style|\sstyle="|\son[a-z]+="/i);
-  assert.doesNotMatch(html, /(?:src|href)="https?:\/\/(?!github\.com\/maxgfr\/nuee")/, 'no third-party resources');
+  assert.doesNotMatch(page, /(?:src|href)="https?:\/\/(?!github\.com\/maxgfr\/nuee")/, 'no third-party resources');
 });
 
 test('the manifest and fonts are present', async () => {

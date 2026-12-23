@@ -397,6 +397,7 @@ const en = {
   'about.what.p1': 'Nuée pools the computers in a room. A presenter launches a job; everyone who opens the link lends a few cores from their browser or the command line.',
   'about.what.p2': 'It also shares files end to end, with no account and no server keeping them.',
   'about.docs': 'The documentation explains every command, how it works, and its limits',
+  'about.page': 'Who Nuée is for, and the questions people ask',
   'about.privacy.title': 'Privacy',
   'about.privacy.p1': 'Devices connect through a relay. The relay operator sees IP addresses and traffic volumes, never the content.',
   'about.privacy.p2': 'The default relays are run by n0 as a free, best-effort service. You can run your own with “nuee relay”.',

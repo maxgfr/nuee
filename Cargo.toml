@@ -65,7 +65,7 @@ wasmparser = { version = "0.264", default-features = false }
 wasmtime = { version = "=51.0.2", default-features = false }
 wat = "1"
 nix = { version = "0.32", default-features = false }
-wgpu = "30"
+wgpu = "31"
 naga = "30"
 candle-core = "0.11"
 objc2 = "0.6"

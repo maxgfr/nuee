@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use nuee_core::RtcKind;
+pub use nuee_core::RtcKind;
 use nuee_proto::Msg;
 use nuee_proto::limits::MAX_SIGNAL;
 

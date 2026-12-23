@@ -19,6 +19,16 @@ export function fmtBytes(n) {
   return `${fmtNumber(v, i === 0 ? 0 : 1)} ${UNITS[i]}`;
 }
 
+/** A time left, rounded up: "42 s", "12 min", "1 h 29 min". @param {number} seconds */
+export function fmtDuration(seconds) {
+  const s = Math.max(1, Math.ceil(seconds));
+  if (s < 60) return `${s} s`;
+  const min = Math.ceil(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h >= 10 || min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
+}
+
 /** First 12 hex characters, enough to compare by eye. @param {string} hex */
 export function shortHash(hex) {
   return hex.slice(0, 12);

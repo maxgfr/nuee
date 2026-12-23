@@ -11,6 +11,7 @@ pub mod crypt;
 pub mod durable;
 pub mod erasure;
 pub mod gate;
+pub mod lane;
 pub mod pin;
 pub mod share;
 
@@ -23,12 +24,13 @@ pub use crypt::{
 #[cfg(not(target_family = "wasm"))]
 pub use crypt::{Packed, pack, unpack};
 pub use gate::{CONNECT_TIMEOUT, Gate, HubConfig, OutputCappedHub, StoreHub, blob_tag};
+pub use lane::{LaneClient, LaneSignal};
 pub use pin::{PinEntry, PinProvider, Registry, pin_tag, serve_pins, with_provider};
 #[cfg(not(target_family = "wasm"))]
 pub use pin::{pin, unpin_local};
 pub use share::{
-    FilesAcceptor, Offer, ServeHandle, ShareHandle, fetch_kept, get_bytes, self_provider,
-    share_bytes,
+    FilesAcceptor, Offer, ServeHandle, ShareHandle, fetch_kept, get_bytes, open_ciphertext,
+    self_provider, share_bytes, share_bytes_direct,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use share::{GetReport, get, share_paths};

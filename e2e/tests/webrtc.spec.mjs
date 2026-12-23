@@ -1,7 +1,8 @@
 // The direct lane: a Chromium presenter with WebRTC on, a Firefox tab and a Chromium tab that
 // accept it. Results reach the presenter over the data channels; when the Firefox tab's peer
 // connection is closed mid-job its work goes on through iroh and the job still completes
-// without a mismatch. With WebRTC off, no page ever creates an RTCPeerConnection.
+// without a mismatch. With WebRTC off, no page ever creates an RTCPeerConnection. A file shared
+// from a tab takes the same way when both sides accept, and the relay otherwise.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -181,6 +182,53 @@ test('with WebRTC off no RTCPeerConnection is ever created', async () => {
   await expect(stat(host, 'Mismatches')).toHaveText('0');
   await expect(host.locator('dl.stats dt', { hasText: 'Results over direct connections' })).toHaveCount(0);
   for (const p of [host, tab]) {
+    expect(await p.evaluate(() => /** @type {Record<string, number>} */ (/** @type {unknown} */ (window)).pcCount)).toBe(0);
+  }
+  h.checkPages();
+});
+
+/** Shares `body` from a Chromium tab; returns the page and the link. @param {Buffer} body @param {boolean} direct */
+async function shareFrom(body, direct) {
+  const page = await countingPage(await launch('chromium'), 'chromium sharer');
+  await page.goto(e2eUrl('#/share'));
+  await page.locator('#share-files').setInputFiles({ name: 'data.bin', mimeType: 'application/octet-stream', buffer: body });
+  await expect(page.locator('#share-direct')).not.toBeChecked();
+  if (direct) await page.locator('#share-direct').check();
+  await page.getByRole('button', { name: 'Create the link' }).click();
+  const field = page.locator('#share-link');
+  await expect(field).toHaveValue(/#\/F\//, { timeout: 30_000 });
+  return { page, link: await field.inputValue() };
+}
+
+/** Downloads `link`, accepting a direct connection; the saved bytes. @param {import('@playwright/test').Page} page @param {string} link */
+async function receive(page, link) {
+  await page.goto(e2eUrl(link));
+  await page.locator('#file-direct').check();
+  await page.getByRole('button', { name: 'Download' }).click();
+  await expect(page.locator('#main .badge.ok')).toBeVisible({ timeout: 60_000 });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('ul.files li').getByRole('button').click()]);
+  return readFileSync(await download.path());
+}
+
+const framesIn = (/** @type {import('@playwright/test').Page} */ p) =>
+  p.evaluate(() => /** @type {{ nueeRtc: { stats: { framesIn: number } } }} */ (/** @type {unknown} */ (window)).nueeRtc.stats.framesIn);
+
+test('a shared file goes straight from tab to tab when both accept', async () => {
+  const body = Buffer.alloc(3_000_000, 'nuee file lane ');
+  const { page, link } = await shareFrom(body, true);
+  const fox = await countingPage(await launch('firefox'), 'firefox');
+  expect(Buffer.compare(await receive(fox, link), body)).toBe(0);
+  expect(await framesIn(fox), 'the ciphertext came over the lane').toBeGreaterThan(40);
+  expect(await page.evaluate(() => /** @type {Record<string, number>} */ (/** @type {unknown} */ (window)).pcCount)).toBe(1);
+  h.checkPages();
+});
+
+test('a file shared without direct connections comes through the relay', async () => {
+  const body = Buffer.alloc(300_000, 'nuee relay ');
+  const { page, link } = await shareFrom(body, false);
+  const tab = await countingPage(await launch('chromium'), 'chromium tab');
+  expect(Buffer.compare(await receive(tab, link), body)).toBe(0);
+  for (const p of [page, tab]) {
     expect(await p.evaluate(() => /** @type {Record<string, number>} */ (/** @type {unknown} */ (window)).pcCount)).toBe(0);
   }
   h.checkPages();

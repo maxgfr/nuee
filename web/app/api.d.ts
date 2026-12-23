@@ -54,8 +54,10 @@ export class NueeNode {
   host(spec: HostSpec, exec: Executor, onEvent: (e: NueeEvent) => void): Promise<HostSession>;
   /** Joins the swarm of a `J` link; resolves once welcomed (after `pending` when approval is manual). */
   join(link: string, opts: JoinOptions, exec: Executor, onEvent: (e: NueeEvent) => void): Promise<JoinSession>;
-  /** Encrypts and serves files; the share gets an endpoint of its own. */
-  share(files: NamedBytes[], onEvent: (e: NueeEvent) => void): Promise<ShareSession>;
+  /** Encrypts and serves files; the share gets an endpoint of its own. `direct` lets downloaders ask for a WebRTC data channel. */
+  share(files: NamedBytes[], onEvent: (e: NueeEvent) => void, direct: boolean): Promise<ShareSession>;
+  /** Opens a session with the page sharing an `F` link to set up a data channel with it; null when none is offered. */
+  fetchLane(link: string, onEvent: (e: NueeEvent) => void): Promise<LaneFetchSession | null>;
   /** Serves a site from this tab under a stable name (`N` link), as a group's keepers do. */
   publishSite(files: NamedBytes[], name: string, onEvent: (e: NueeEvent) => void): Promise<SiteSession>;
   /** Downloads, verifies (BLAKE3) and decrypts the files of an `F` link. */
@@ -113,7 +115,23 @@ export class JoinSession {
 export class ShareSession {
   /** The `F` link. It carries the access secret and the decryption key. */
   readonly link: string;
+  /** Sends signalling to an admitted downloader (`direct` shares only). */
+  sendRtc(peer: string, kind: RtcKind, payload: string): void;
+  /** Up to `len` bytes of the ciphertext from `offset`; empty past its end. */
+  chunk(offset: number, len: number): Promise<Uint8Array>;
   stop(): Promise<void>;
+}
+
+/** A session with a page that offers its share over a data channel. */
+export class LaneFetchSession {
+  readonly provider: string;
+  readonly stun: string[];
+  /** Bytes of ciphertext to receive. */
+  readonly size: number;
+  sendRtc(kind: RtcKind, payload: string): void;
+  /** Checks the ciphertext against the link (`integrity` if it differs), then decrypts it. */
+  open(cipher: Uint8Array): FetchedFiles;
+  stop(): void;
 }
 
 export interface NodeOptions {
@@ -367,9 +385,10 @@ export type NueeEvent =
 export type Op =
   | 'start' | 'host' | 'join' | 'approve' | 'submit' | 'forget' | 'setSlots' | 'setWebrtc' | 'sendRtc'
   | 'stop' | 'share' | 'publishSite' | 'fetchFile' | 'fetchSite' | 'resolveName' | 'groupOverview' | 'http' | 'status' | 'parseLink'
-  | 'fingerprint' | 'qrSvg' | 'validateModule' | 'version' | 'laneOpen' | 'laneFrame' | 'laneClosed';
+  | 'fingerprint' | 'qrSvg' | 'validateModule' | 'version' | 'laneOpen' | 'laneFrame' | 'laneClosed'
+  | 'shareChunk' | 'fetchLane' | 'laneOpenFiles';
 
-/** Arguments and resolved value of each op. `session` is the id returned by host/join/share. */
+/** Arguments and resolved value of each op. `session` is the id returned by host/join/share/fetchLane. */
 export interface OpMap {
   start: { args: NodeOptions; value: { id: string; fingerprint: string[]; relay: string } };
   host: { args: HostSpec; value: { session: number; link: string; fingerprint: string[]; job: number } };
@@ -387,7 +406,13 @@ export interface OpMap {
   laneFrame: { args: { session: number; peer?: string; frame: Uint8Array }; value: Uint8Array | null };
   /** Join session: its data channel closed. */
   laneClosed: { args: { session: number }; value: null };
-  share: { args: { files: NamedBytes[] }; value: { session: number; link: string } };
+  share: { args: { files: NamedBytes[]; direct?: boolean }; value: { session: number; link: string } };
+  /** Share session: ciphertext to write on a data channel; empty past the end. */
+  shareChunk: { args: { session: number; offset: number; len: number }; value: Uint8Array };
+  /** Session for a direct download; null when the sharer offers none. */
+  fetchLane: { args: { link: string }; value: { session: number; provider: string; stun: string[]; size: number } | null };
+  /** Checks and decrypts the ciphertext received on the data channel. */
+  laneOpenFiles: { args: { session: number; cipher: Uint8Array }; value: FetchedFiles };
   publishSite: { args: { files: NamedBytes[]; name: string }; value: { session: number; link: string; site: string; group: string } };
   fetchFile: { args: { link: string; progress?: number }; value: FetchedFiles };
   fetchSite: { args: { link: string; progress?: number }; value: FetchedFiles };

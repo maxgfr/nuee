@@ -31,7 +31,10 @@ use nuee_proto::{
     JobLink, Lease, Link, MAX_HTTP_MSG, Manifest, NameLink, PROOF_HTTP, PROTO_VERSION, Payload,
     Provider, SecretKey, TaskKind, VerifyMode, VerifyPolicy, decode_with_limit,
 };
-use nuee_store::{HubConfig, ShareHandle, StoreHub, get_bytes, share_bytes};
+use nuee_store::{
+    HubConfig, LaneClient, LaneSignal, ShareHandle, StoreHub, get_bytes, open_ciphertext,
+    share_bytes, share_bytes_direct,
+};
 use tokio::sync::mpsc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -998,10 +1001,19 @@ impl NueeNode {
         )
     }
 
-    /// Shares in-memory files (`{name, bytes}[]`) and returns the `F` link.
-    pub fn share(&self, files: JsValue, on_event: JsValue) -> Promise {
+    /// Shares in-memory files (`{name, bytes}[]`) and returns the `F` link. With `direct`,
+    /// downloaders may ask for a WebRTC data channel to this page.
+    pub fn share(&self, files: JsValue, on_event: JsValue, direct: bool) -> Promise {
         let node = self.inner.clone();
-        future_to_promise(async move { share(node, files, on_event).await.map_err(js_err) })
+        future_to_promise(async move { share(node, files, on_event, direct).await.map_err(js_err) })
+    }
+
+    /// Opens a session with the page that shares an `F` link, to set up a WebRTC data channel
+    /// with it; `null` when the provider offers none.
+    #[wasm_bindgen(js_name = fetchLane)]
+    pub fn fetch_lane(&self, link: String, on_event: JsValue) -> Promise {
+        let node = self.inner.clone();
+        future_to_promise(async move { fetch_lane(node, link, on_event).await.map_err(js_err) })
     }
 
     /// Downloads the files of an `F` link.
@@ -1645,21 +1657,43 @@ fn named_files(files: &JsValue) -> Result<Vec<(String, Vec<u8>)>, WebError> {
 /// A share served by this browser while the session lives.
 #[wasm_bindgen]
 pub struct ShareSession {
-    inner: Rc<(Net, ShareHandle, String)>,
+    inner: Rc<(Net, ShareHandle, String, StoreHub)>,
 }
 
-async fn share(node: Rc<Node>, files: JsValue, on_event: JsValue) -> Result<JsValue, WebError> {
+/// Hands the signals of a files session to the page until the session ends.
+fn pump_signals(mut signals: mpsc::UnboundedReceiver<LaneSignal>, sink: Sink) {
+    spawn_local(async move {
+        while let Some(s) = signals.recv().await {
+            rtc_event(&sink, &s.peer, s.kind, s.payload);
+        }
+    });
+}
+
+async fn share(
+    node: Rc<Node>,
+    files: JsValue,
+    on_event: JsValue,
+    direct: bool,
+) -> Result<JsValue, WebError> {
     let sink = sink_of(on_event, "onEvent")?;
     let list = named_files(&files)?;
     let net = bind(&node.relay).await?;
     sink.event("online", Obj::new().set("relay", relay_of(&net)));
     let hub = StoreHub::memory(&net, HubConfig::default());
-    let handle = share_bytes(&net, &hub, &list)
-        .await
-        .map_err(|e| WebError::from(&e))?;
+    let handle = if direct {
+        let (handle, signals) = share_bytes_direct(&net, &hub, &list)
+            .await
+            .map_err(|e| WebError::from(&e))?;
+        pump_signals(signals, sink);
+        handle
+    } else {
+        share_bytes(&net, &hub, &list)
+            .await
+            .map_err(|e| WebError::from(&e))?
+    };
     let link = Link::File(handle.link.clone()).to_url(&node.base);
     Ok(ShareSession {
-        inner: Rc::new((net, handle, link)),
+        inner: Rc::new((net, handle, link, hub)),
     }
     .into())
 }
@@ -1670,6 +1704,35 @@ impl ShareSession {
     #[wasm_bindgen(getter)]
     pub fn link(&self) -> String {
         self.inner.2.clone()
+    }
+
+    /// Sends signalling to an admitted downloader (only when the share allows direct lanes).
+    #[wasm_bindgen(js_name = sendRtc)]
+    pub fn send_rtc(&self, peer: &str, kind: &str, payload: &str) -> Result<(), JsValue> {
+        let id = parse_id(peer).map_err(js_err)?;
+        let kind = rtc_kind(kind).map_err(js_err)?;
+        self.inner
+            .1
+            .serve
+            .acceptor
+            .send_rtc(&id, kind, payload)
+            .map_err(|e| js_err(WebError::from(&e)))
+    }
+
+    /// Up to `len` bytes of the ciphertext from `offset`, to write on a data channel.
+    pub fn chunk(&self, offset: f64, len: u32) -> Promise {
+        let inner = self.inner.clone();
+        future_to_promise(async move {
+            // Offsets come from JavaScript numbers: exact below 2^53, far above the store's cap.
+            let start = offset as u64;
+            let end = start.saturating_add(u64::from(len));
+            let bytes = inner
+                .3
+                .read_range(inner.1.link.hash, start, end)
+                .await
+                .map_err(|e| js_err(WebError::from(&e)))?;
+            Ok(bytes_js(&bytes).into())
+        })
     }
 
     /// Stops serving.
@@ -1685,6 +1748,99 @@ impl ShareSession {
             Ok(JsValue::UNDEFINED)
         })
     }
+}
+
+/// A files session with a provider that offers a direct lane. The page receives the ciphertext
+/// on its data channel and hands it to `open`, which checks it against the link.
+#[wasm_bindgen]
+pub struct LaneFetchSession {
+    client: RefCell<Option<LaneClient>>,
+    provider: String,
+    stun: Vec<String>,
+    file: nuee_proto::FileLink,
+}
+
+async fn fetch_lane(node: Rc<Node>, link: String, on_event: JsValue) -> Result<JsValue, WebError> {
+    let sink = sink_of(on_event, "onEvent")?;
+    let Link::File(file) = Link::parse(&link)? else {
+        return Err(WebError::new(code::LINK_KIND, "not a file (F) link"));
+    };
+    let Some((client, signals)) = LaneClient::open(&node.net, &file)
+        .await
+        .map_err(|e| WebError::from(&e))?
+    else {
+        return Ok(JsValue::NULL);
+    };
+    pump_signals(signals, sink);
+    Ok(LaneFetchSession {
+        provider: client.provider().to_string(),
+        stun: client.stun().to_vec(),
+        client: RefCell::new(Some(client)),
+        file,
+    }
+    .into())
+}
+
+#[wasm_bindgen]
+impl LaneFetchSession {
+    /// Endpoint id of the page at the other end.
+    #[wasm_bindgen(getter)]
+    pub fn provider(&self) -> String {
+        self.provider.clone()
+    }
+
+    /// STUN URLs it announced (none by default).
+    #[wasm_bindgen(getter)]
+    pub fn stun(&self) -> Vec<String> {
+        self.stun.clone()
+    }
+
+    /// Size of the ciphertext to receive.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> f64 {
+        self.file.size as f64
+    }
+
+    /// Sends signalling to the provider.
+    #[wasm_bindgen(js_name = sendRtc)]
+    pub fn send_rtc(&self, kind: &str, payload: &str) -> Result<(), JsValue> {
+        let kind = rtc_kind(kind).map_err(js_err)?;
+        match self.client.borrow().as_ref() {
+            Some(c) => c
+                .send(kind, payload)
+                .map_err(|e| js_err(WebError::from(&e))),
+            None => Err(stopped("the session is over")),
+        }
+    }
+
+    /// Checks the received ciphertext (size and BLAKE3 of the link), then decrypts it.
+    pub fn open(&self, cipher: &[u8]) -> Result<JsValue, JsValue> {
+        let files = open_ciphertext(cipher, &self.file).map_err(|e| js_err(WebError::from(&e)))?;
+        Ok(fetched_js(&files, &self.file.hash))
+    }
+
+    /// Says goodbye to the provider.
+    pub fn stop(&self) {
+        self.client.borrow_mut().take();
+    }
+}
+
+/// `{files, hash, verified}` for JavaScript.
+fn fetched_js(files: &[(String, Vec<u8>)], hash: &Hash) -> JsValue {
+    let arr: Array = files
+        .iter()
+        .map(|(name, bytes)| -> JsValue {
+            Obj::new()
+                .set("name", name.as_str())
+                .set("bytes", bytes_js(bytes))
+                .into()
+        })
+        .collect();
+    Obj::new()
+        .set("files", arr)
+        .set("hash", hash.to_string())
+        .set("verified", true)
+        .into()
 }
 
 async fn fetch(
@@ -1713,20 +1869,7 @@ async fn fetch(
     })
     .await
     .map_err(|e| WebError::from(&e))?;
-    let arr: Array = files
-        .iter()
-        .map(|(name, bytes)| -> JsValue {
-            Obj::new()
-                .set("name", name.as_str())
-                .set("bytes", bytes_js(bytes))
-                .into()
-        })
-        .collect();
-    Ok(Obj::new()
-        .set("files", arr)
-        .set("hash", file.hash.to_string())
-        .set("verified", true)
-        .into())
+    Ok(fetched_js(&files, &file.hash))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::EndpointAddr;
-use iroh::endpoint::{Connection, SendStream, VarInt};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use nuee_net::driver::{MAX_HELLO, close_code, close_code_of};
+use nuee_net::rtc::RtcKind;
 use nuee_net::{Admission, AdmitConfig, AdmitError, FrameError, Net, recv_msg, send_msg};
 use nuee_proto::limits::MAX_MSG;
 use nuee_proto::{
@@ -20,9 +21,12 @@ use nuee_proto::{
     Msg, PROOF_HELLO, PROTO_VERSION, Provider, SwarmInfo, SwarmMode,
 };
 
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
 use crate::StoreError;
 use crate::crypt::{FileKey, decrypt_bytes, encrypt_bytes, pack_bytes, unpack_bytes};
 use crate::gate::{CONNECT_TIMEOUT, StoreHub};
+use crate::lane::{LaneSignal, Lanes, SignalBudget};
 
 /// Time allowed for the provider to answer our `Hello`.
 pub const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,6 +59,8 @@ struct AcceptorInner {
     admission: Admission,
     hub: StoreHub,
     offers: Mutex<Vec<Offer>>,
+    /// Signalling of direct lanes, when this node offers them.
+    lanes: Option<Lanes>,
 }
 
 fn close(conn: &Connection, code: u32, reason: &[u8]) {
@@ -64,6 +70,26 @@ fn close(conn: &Connection, code: u32, reason: &[u8]) {
 impl FilesAcceptor {
     /// An acceptor serving `offers` from `hub`.
     pub fn new(hub: &StoreHub, name: &str, offers: Vec<Offer>) -> FilesAcceptor {
+        Self::build(hub, name, offers, None)
+    }
+
+    /// Like [`FilesAcceptor::new`], and tells admitted peers that they may open a direct WebRTC
+    /// lane: their signals arrive on the receiver, [`FilesAcceptor::send_rtc`] answers them.
+    pub fn with_lanes(
+        hub: &StoreHub,
+        name: &str,
+        offers: Vec<Offer>,
+    ) -> (FilesAcceptor, UnboundedReceiver<LaneSignal>) {
+        let (lanes, signals) = Lanes::new(hub.net().id());
+        (Self::build(hub, name, offers, Some(lanes)), signals)
+    }
+
+    fn build(
+        hub: &StoreHub,
+        name: &str,
+        offers: Vec<Offer>,
+        lanes: Option<Lanes>,
+    ) -> FilesAcceptor {
         let name = BoundedString::try_from(name).unwrap_or_else(|_| {
             tracing::debug!("swarm name too long, left empty");
             BoundedString::new()
@@ -75,7 +101,21 @@ impl FilesAcceptor {
                 admission: Admission::new(AdmitConfig::default()),
                 hub: hub.clone(),
                 offers: Mutex::new(offers),
+                lanes,
             }),
+        }
+    }
+
+    /// Sends a WebRTC signalling message to an admitted peer whose session is open.
+    pub fn send_rtc(
+        &self,
+        peer: &EndpointId,
+        kind: RtcKind,
+        payload: &str,
+    ) -> Result<(), StoreError> {
+        match &self.inner.lanes {
+            Some(lanes) => lanes.send(peer, kind, payload),
+            None => Err(StoreError::Store("direct lanes are off".to_owned())),
         }
     }
 
@@ -181,7 +221,7 @@ impl FilesAcceptor {
                 }),
             },
             jobs: BoundedVec::new(),
-            webrtc: false,
+            webrtc: inner.lanes.is_some(),
             stun: BoundedVec::new(),
         };
         if let Err(e) = send_msg(&mut send, &welcome).await {
@@ -191,19 +231,47 @@ impl FilesAcceptor {
             return;
         }
         // The session lasts until the downloader says goodbye or goes away.
-        loop {
-            match recv_msg::<Msg>(&mut recv, MAX_MSG).await {
-                Ok(Msg::Bye { .. }) => break,
-                Ok(Msg::Want { .. }) => {}
-                Ok(other) => {
-                    tracing::debug!(%peer, "unexpected message in a files swarm: {other:?}");
-                    break;
+        let (tx, mut outgoing) = unbounded_channel::<Msg>();
+        if let Some(lanes) = &inner.lanes {
+            lanes.attach(peer, tx.clone());
+        }
+        let reading = async {
+            let mut budget = SignalBudget::new();
+            loop {
+                let msg = match recv_msg::<Msg>(&mut recv, MAX_MSG).await {
+                    Ok(Msg::Bye { .. }) => break,
+                    Ok(Msg::Want { .. }) => continue,
+                    Ok(other) => other,
+                    Err(e) => {
+                        tracing::debug!(%peer, "files session ended: {e}");
+                        break;
+                    }
+                };
+                match (&inner.lanes, RtcKind::split(msg)) {
+                    (Some(lanes), Some((kind, signal))) => {
+                        if budget.take() {
+                            lanes.received(peer, kind, signal);
+                        }
+                    }
+                    (_, other) => {
+                        tracing::debug!(%peer, "unexpected message in a files swarm: {other:?}");
+                        break;
+                    }
                 }
-                Err(e) => {
-                    tracing::debug!(%peer, "files session ended: {e}");
+            }
+        };
+        // `tx` lives as long as the session: without a lane this side only waits.
+        let writing = async {
+            while let Some(msg) = outgoing.recv().await {
+                if let Err(e) = send_msg(&mut send, &msg).await {
+                    tracing::debug!(%peer, "signal not delivered: {e}");
                     break;
                 }
             }
+        };
+        n0_future::future::race(reading, writing).await;
+        if let Some(lanes) = &inner.lanes {
+            lanes.detach(&peer, &tx);
         }
         gate.close_session(peer);
         close(&conn, close_code::DONE, b"done");
@@ -282,33 +350,39 @@ pub fn self_provider(net: &Net) -> Provider {
     }
 }
 
-async fn start_share(
-    net: &Net,
-    hub: &StoreHub,
-    hash: Hash,
-    size: u64,
-    key: FileKey,
-    skipped: Vec<std::path::PathBuf>,
-) -> Result<ShareHandle, StoreError> {
+fn file_link(net: &Net, hash: Hash, size: u64, key: FileKey) -> Result<FileLink, StoreError> {
     let access = nuee_proto::new_secret16()?;
     let mut providers = BoundedVec::new();
     providers
         .push(self_provider(net))
         .map_err(|e| StoreError::Store(e.to_string()))?;
-    let link = FileLink {
+    Ok(FileLink {
         providers,
         hash,
         size,
         access,
         key: key.0,
-    };
-    let acceptor = FilesAcceptor::new(hub, "files", vec![Offer { access, hash, size }]);
-    let serve = ServeHandle::spawn(net, hub, acceptor);
-    Ok(ShareHandle {
-        link,
-        serve,
-        skipped,
     })
+}
+
+fn offer_of(link: &FileLink) -> Offer {
+    Offer {
+        access: link.access,
+        hash: link.hash,
+        size: link.size,
+    }
+}
+
+async fn store_bytes(
+    net: &Net,
+    hub: &StoreHub,
+    files: &[(String, Vec<u8>)],
+) -> Result<FileLink, StoreError> {
+    let tar = pack_bytes(files)?;
+    let (cipher, key) = encrypt_bytes(&tar)?;
+    let size = cipher.len() as u64;
+    let hash = hub.add_bytes(bytes::Bytes::from(cipher)).await?;
+    file_link(net, hash, size, key)
 }
 
 /// Shares in-memory files (`(relative name, bytes)`): packs, encrypts, stores, then serves
@@ -318,11 +392,31 @@ pub async fn share_bytes(
     hub: &StoreHub,
     files: &[(String, Vec<u8>)],
 ) -> Result<ShareHandle, StoreError> {
-    let tar = pack_bytes(files)?;
-    let (cipher, key) = encrypt_bytes(&tar)?;
-    let size = cipher.len() as u64;
-    let hash = hub.add_bytes(bytes::Bytes::from(cipher)).await?;
-    start_share(net, hub, hash, size, key, Vec::new()).await
+    let link = store_bytes(net, hub, files).await?;
+    let acceptor = FilesAcceptor::new(hub, "files", vec![offer_of(&link)]);
+    Ok(ShareHandle {
+        serve: ServeHandle::spawn(net, hub, acceptor),
+        link,
+        skipped: Vec::new(),
+    })
+}
+
+/// Like [`share_bytes`], and lets downloaders ask for a direct WebRTC lane: their signals
+/// arrive on the receiver. The page answers with [`FilesAcceptor::send_rtc`] and writes the
+/// ciphertext ([`StoreHub::read_range`]) on the data channel.
+pub async fn share_bytes_direct(
+    net: &Net,
+    hub: &StoreHub,
+    files: &[(String, Vec<u8>)],
+) -> Result<(ShareHandle, UnboundedReceiver<LaneSignal>), StoreError> {
+    let link = store_bytes(net, hub, files).await?;
+    let (acceptor, signals) = FilesAcceptor::with_lanes(hub, "files", vec![offer_of(&link)]);
+    let handle = ShareHandle {
+        serve: ServeHandle::spawn(net, hub, acceptor),
+        link,
+        skipped: Vec::new(),
+    };
+    Ok((handle, signals))
 }
 
 /// Shares files and directories from disk; the archive and its ciphertext never sit in
@@ -354,7 +448,13 @@ pub async fn share_paths(
         key
     };
     let (hash, size) = hub.add_file(tmp.path()).await?;
-    start_share(net, hub, hash, size, key, packed.skipped).await
+    let link = file_link(net, hash, size, key)?;
+    let acceptor = FilesAcceptor::new(hub, "files", vec![offer_of(&link)]);
+    Ok(ShareHandle {
+        serve: ServeHandle::spawn(net, hub, acceptor),
+        link,
+        skipped: packed.skipped,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -378,13 +478,18 @@ fn downloader_caps(net: &Net) -> Caps {
 }
 
 /// An open files session with one provider.
-struct Session {
+pub(crate) struct Session {
     conn: Connection,
-    send: SendStream,
+    pub(crate) send: SendStream,
+    pub(crate) recv: RecvStream,
+    /// The file the provider named.
+    pub(crate) file: Option<FileInfo>,
+    /// STUN servers, when the provider offers a direct lane.
+    pub(crate) lane: Option<Vec<String>>,
 }
 
 impl Session {
-    async fn end(mut self) {
+    pub(crate) async fn end(mut self) {
         if let Err(e) = send_msg(
             &mut self.send,
             &Msg::Bye {
@@ -409,11 +514,11 @@ impl Session {
     }
 }
 
-async fn open_session(
+pub(crate) async fn open_session(
     net: &Net,
     provider: &Provider,
     access: &[u8; 16],
-) -> Result<(Session, Option<FileInfo>), StoreError> {
+) -> Result<Session, StoreError> {
     let id = provider.id;
     if let Some(relay) = &provider.relay
         && let Err(e) = net.add_peer_relay_str(id, relay.as_str())
@@ -449,12 +554,26 @@ async fn open_session(
     .await
     .map_err(|_| StoreError::Unreachable(format!("{id}: no answer to hello")))?;
     match welcome {
-        Ok(Msg::Welcome { swarm, .. }) => {
+        Ok(Msg::Welcome {
+            swarm,
+            webrtc,
+            stun,
+            ..
+        }) => {
             if swarm.mode != SwarmMode::Files || swarm.file.is_none() {
                 close(&conn, close_code::DONE, b"wrong swarm");
                 return Err(StoreError::Integrity(format!("{id} is not a files swarm")));
             }
-            Ok((Session { conn, send }, swarm.file))
+            Ok(Session {
+                conn,
+                send,
+                recv,
+                file: swarm.file,
+                lane: webrtc.then(|| {
+                    let urls = stun.as_slice().iter();
+                    urls.map(|u| u.as_str().to_owned()).collect()
+                }),
+            })
         }
         Ok(Msg::Bye { .. }) => Err(StoreError::Refused),
         Ok(other) => {
@@ -486,6 +605,14 @@ fn rank(e: &StoreError) -> u8 {
         StoreError::Refused => 2,
         StoreError::Unreachable(_) => 1,
         _ => 0,
+    }
+}
+
+/// The error that says most about why no provider worked.
+pub(crate) fn worst_of(worst: Option<StoreError>, e: StoreError) -> StoreError {
+    match worst {
+        Some(w) if rank(&e) <= rank(&w) => w,
+        _ => e,
     }
 }
 
@@ -528,7 +655,7 @@ impl SetSession {
         provider: &Provider,
         access: &[u8; 16],
     ) -> Result<SetSession, StoreError> {
-        let (session, _) = open_session(net, provider, access).await?;
+        let session = open_session(net, provider, access).await?;
         Ok(SetSession {
             session,
             addr: provider_addr(net, provider),
@@ -573,7 +700,8 @@ pub(crate) async fn fetch_ciphertext_as<P: FnMut(u64, u64)>(
     let mut worst: Option<StoreError> = None;
     for provider in providers {
         let res = async {
-            let (session, file) = open_session(net, provider, access).await?;
+            let session = open_session(net, provider, access).await?;
+            let file = session.file;
             let wrong = || {
                 StoreError::Integrity(format!(
                     "{} serves {file:?} instead of {hash} ({size} bytes)",
@@ -601,9 +729,7 @@ pub(crate) async fn fetch_ciphertext_as<P: FnMut(u64, u64)>(
             Ok(()) => return Ok(provider.clone()),
             Err(e) => {
                 tracing::debug!(provider = %provider.id, "provider failed: {e}");
-                if worst.as_ref().is_none_or(|w| rank(&e) > rank(w)) {
-                    worst = Some(e);
-                }
+                worst = Some(worst_of(worst, e));
             }
         }
     }
@@ -643,12 +769,30 @@ pub async fn get_bytes<P: FnMut(u64, u64)>(
         }
         None => (hub.read(link.hash).await?, link.hash, link.size),
     };
-    if cipher.len() as u64 != size || Hash::of(&cipher) != hash {
+    open_checked(&cipher, hash, size, &link.key)
+}
+
+/// Checks a ciphertext received outside the store (over a direct lane) against `link`, then
+/// decrypts and unpacks it: the same checks as [`get_bytes`], nothing is returned unverified.
+pub fn open_ciphertext(
+    cipher: &[u8],
+    link: &FileLink,
+) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+    open_checked(cipher, link.hash, link.size, &link.key)
+}
+
+fn open_checked(
+    cipher: &[u8],
+    hash: Hash,
+    size: u64,
+    key: &[u8; 32],
+) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+    if cipher.len() as u64 != size || Hash::of(cipher) != hash {
         return Err(StoreError::Integrity(format!(
-            "stored bytes do not match {hash}"
+            "received bytes do not match {hash}"
         )));
     }
-    let tar = decrypt_bytes(&cipher, &FileKey(link.key))?;
+    let tar = decrypt_bytes(cipher, &FileKey(*key))?;
     unpack_bytes(&tar)
 }
 

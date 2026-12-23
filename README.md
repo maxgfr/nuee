@@ -118,7 +118,10 @@ More recipes, each run as written: [real examples](https://nuee.maxgfr.fr/docs/#
 - **A direct lane between browsers.** When a presenter running the web page turns on
   direct connections (WebRTC), browser workers that accept send their results straight to the
   presenter's page over a data channel, signalled through iroh, with iroh as the fallback. No TURN server; STUN is
-  configurable.
+  configurable. A file shared from a tab can take the same way: when the sharer allows it and the
+  receiver accepts, the encrypted file goes straight from one browser to the other instead of
+  through the relay, and is checked against the link all the same. No STUN server is asked, so
+  this mostly works between devices on the same network; elsewhere the relay carries the file.
 - **Permanent groups.** `nuee group` keeps a link valid while machines come and go, with a
   roster signed by the group's own key. When the coordinating keeper dies, the next one takes
   over with its copy of the files and sites. `nuee build` and `nuee shard` run builds and test
@@ -259,7 +262,7 @@ air-gapped machines and for tests; the commit is checked the same way.
   links a group or an anchor hands out (with the keys of the files they open) are protected by
   the connection alone.
 - **What stays classical.** Endpoint identities are Ed25519 keys, imposed by iroh, and the
-  optional browser lanes, which carry results, use WebRTC DTLS.
+  optional browser lanes, which carry results and encrypted files, use WebRTC DTLS.
 - **The link is the capability.** A job link carries the coordinator's public key and the
   fingerprint of its signing key, its relay and a 16-byte secret. Anyone holding the link can
   join; treat it like a password. Links can be read from stdin (`-`) so they do not end up in
@@ -314,9 +317,10 @@ Details: [SECURITY.md](SECURITY.md) (reporting, scope) and
 
 - **Relay operators see browser IP addresses.** Traffic through a relay is end-to-end
   encrypted, but the relay sees who connects. Other peers do not see a browser's IP, unless the
-  presenter turned WebRTC on: then the presenter and each participant who accepts see each
-  other's IP address. Both the switch and the join card say so.
-- **The n0 public relays are for development and hobby use.** For anything else, run your own
+  presenter or sharer turned WebRTC on: then that person and each participant or receiver who
+  accepts see each other's IP address. The switch and the card of the other side say so.
+- **The n0 public relays are for development and hobby use.** Files go through them at tens of
+  kilobytes per second; the receiving page shows the speed and the time left. For anything else, run your own
   with `nuee relay`, or use n0's paid relays.
 - **Browser keys are ephemeral.** One person holding the link can open many tabs, so "two
   different peers agree" proves nothing. Real assurance comes from the coordinator's own

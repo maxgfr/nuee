@@ -12,6 +12,7 @@
 /** @typedef {import('../api').HostSession} HostSession */
 /** @typedef {import('../api').JoinSession} JoinSession */
 /** @typedef {import('../api').ShareSession} ShareSession */
+/** @typedef {import('../api').LaneFetchSession} LaneFetchSession */
 
 /**
  * The worker global, seen through the two members used here.
@@ -38,7 +39,7 @@ let node = null;
 /** @type {Promise<NueeNode> | null} */
 let starting = null;
 let nextSession = 1;
-/** @type {Map<number, { kind: 'host', s: HostSession } | { kind: 'join', s: JoinSession } | { kind: 'share', s: ShareSession }>} */
+/** @type {Map<number, { kind: 'host', s: HostSession } | { kind: 'join', s: JoinSession } | { kind: 'share', s: ShareSession } | { kind: 'lane', s: LaneFetchSession }>} */
 const sessions = new Map();
 let nextExec = 1;
 /** @type {Map<number, (o: TaskOutcome) => void>} */
@@ -52,6 +53,14 @@ function owned(u) {
 /** A copy that owns its buffer, so it can be transferred. @param {Uint8Array} u */
 function own(u) {
   return owned(u) ? u : u.slice();
+}
+
+/** The buffers of downloaded files, to hand them over without a copy. @param {import('../api').FetchedFiles} got */
+function moved(got) {
+  return got.files.map((f) => {
+    f.bytes = own(f.bytes);
+    return f.bytes.buffer;
+  });
 }
 
 /** @param {FromWorker} msg @param {Transferable[]} [transfer] */
@@ -158,9 +167,32 @@ async function handle(op, args, id) {
     case 'share': {
       const sid = nextSession;
       nextSession += 1;
-      const s = await needNode().share(/** @type {OpMap['share']['args']} */ (args).files, eventSink(sid));
+      const a = /** @type {OpMap['share']['args']} */ (args);
+      const s = await needNode().share(a.files, eventSink(sid), a.direct === true);
       sessions.set(sid, { kind: 'share', s });
       return [{ session: sid, link: s.link }, []];
+    }
+    case 'shareChunk': {
+      const a = /** @type {OpMap['shareChunk']['args']} */ (args);
+      const s = session(a.session);
+      if (s.kind !== 'share') throw { code: 'invalid_argument', message: 'not a share session' };
+      const chunk = own(await s.s.chunk(a.offset, a.len));
+      return [chunk, [chunk.buffer]];
+    }
+    case 'fetchLane': {
+      const sid = nextSession;
+      nextSession += 1;
+      const s = await needNode().fetchLane(/** @type {OpMap['fetchLane']['args']} */ (args).link, eventSink(sid));
+      if (!s) return [null, []];
+      sessions.set(sid, { kind: 'lane', s });
+      return [{ session: sid, provider: s.provider, stun: s.stun, size: s.size }, []];
+    }
+    case 'laneOpenFiles': {
+      const a = /** @type {OpMap['laneOpenFiles']['args']} */ (args);
+      const s = session(a.session);
+      if (s.kind !== 'lane') throw { code: 'invalid_argument', message: 'not a direct download' };
+      const got = s.s.open(a.cipher);
+      return [got, moved(got)];
     }
     case 'publishSite': {
       const sid = nextSession;
@@ -212,8 +244,8 @@ async function handle(op, args, id) {
     case 'sendRtc': {
       const a = /** @type {OpMap['sendRtc']['args']} */ (args);
       const s = session(a.session);
-      if (s.kind === 'share') throw { code: 'invalid_argument', message: 'not a swarm session' };
-      await s.s.sendRtc(a.peer, a.kind, a.payload);
+      if (s.kind === 'lane') s.s.sendRtc(a.kind, a.payload);
+      else await s.s.sendRtc(a.peer, a.kind, a.payload);
       return [null, []];
     }
     case 'laneOpen': {
@@ -246,7 +278,7 @@ async function handle(op, args, id) {
       const a = /** @type {OpMap['stop']['args']} */ (args);
       const s = session(a.session);
       sessions.delete(a.session);
-      if (s.kind === 'join') s.s.stop();
+      if (s.kind === 'join' || s.kind === 'lane') s.s.stop();
       else await s.s.stop();
       return [null, []];
     }
@@ -258,11 +290,7 @@ async function handle(op, args, id) {
       /** @type {((got: number, total: number) => void) | undefined} */
       const onProgress = progress === undefined ? undefined : (/** @type {number} */ got, /** @type {number} */ total) => post({ progress, got, total });
       const got = op === 'fetchFile' ? await n.fetchFile(a.link, onProgress) : await n.fetchSite(a.link, onProgress);
-      const transfer = got.files.map((f) => {
-        f.bytes = own(f.bytes);
-        return f.bytes.buffer;
-      });
-      return [got, transfer];
+      return [got, moved(got)];
     }
     // parseLink, start, resolveName and fetchSite are also called by site loaders deployed on other
     // hosts (web/loader/nuee-loader.js): keep their names and shapes.

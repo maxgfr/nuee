@@ -498,6 +498,18 @@ postcard(Msg::Result)` (at most 240 KiB per frame); the coordinator answers each
 them over iroh if the channel closes; a result delivered twice is settled once
 (`nuee-net::rtc`).
 
+### 9.4 WebRTC file lane
+
+Optional, between a browser that shares files and a browser that downloads them, when the
+sharer's `Welcome` (a swarm in `Files` mode) says `webrtc: true` and the downloader accepts.
+Signalling is the same as in 9.3, on the files session of a peer that proved the access secret, at
+most 64 signals per session per minute; a sharer that says `webrtc: false` ends the session of a
+peer that signals. The downloader opens the data channel and sends one frame, the offset it wants
+(`u64` LE); the sharer writes the ciphertext from there to its end in frames of 64 KiB at most.
+A cut channel is dialled again from the offset reached. The downloader checks the size and BLAKE3
+hash of the whole against the link before decrypting; on any failure it downloads through
+iroh-blobs instead (`nuee-store::lane`, `web/app/lib/rtc.js`).
+
 ## 10. Verification semantics
 
 Implemented in `nuee-core::coordinator` and `nuee-core::verify`.

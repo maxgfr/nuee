@@ -615,6 +615,24 @@ impl StoreHub {
             .map_err(|e| StoreError::Store(e.to_string()))
     }
 
+    /// The bytes `start..end` (cut at the end of the blob) of a complete blob.
+    pub async fn read_range(
+        &self,
+        hash: Hash,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, StoreError> {
+        if start >= end {
+            return Ok(Vec::new());
+        }
+        self.store()
+            .blobs()
+            .export_ranges(to_iroh(hash), start..end)
+            .concatenate()
+            .await
+            .map_err(|e| StoreError::Store(e.to_string()))
+    }
+
     /// Copies a complete blob to `target` (an absolute path).
     #[cfg(not(target_family = "wasm"))]
     pub async fn export(&self, hash: Hash, target: &std::path::Path) -> Result<u64, StoreError> {

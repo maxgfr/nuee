@@ -296,11 +296,13 @@ ciphertext is meant to stay confidential against a future quantum computer ("har
 later"). *iroh, `nuee-store::crypt`, `nuee-net::rtc`.*
 
 Residual risk: **relay operators see IP addresses and connection metadata**; **WebRTC, when a
-presenter enables it, exposes the IP addresses of the presenter and of each participant who
-accepts to each other** (ICE candidates). It is off by default, opt-in on both sides, and the
-switch and the join card say so. Only results travel on the data channel; signalling goes
-through iroh, relayed by the coordinator at most 64 signals per peer per minute, with no TURN
-server. *`nuee-net::rtc`, `web/app/lib/rtc.js`, `RTC_PER_MINUTE` in `nuee-core::coordinator`.*
+presenter or a browser that shares files enables it, exposes the IP addresses of that page and of
+each participant or downloader who accepts to each other** (ICE candidates). It is off by default,
+opt-in on both sides, and the switch and the card of the other side say so. Only results, or the
+ciphertext of the shared files, travel on the data channel; signalling goes through iroh, at most
+64 signals per peer per minute, with no TURN server. A downloader checks what a data channel
+brought against the hash in the link, as it does through the relay. *`nuee-net::rtc`,
+`nuee-store::lane`, `web/app/lib/rtc.js`, `RTC_PER_MINUTE` in `nuee-core::coordinator`.*
 
 ### 4.7 SSRF
 

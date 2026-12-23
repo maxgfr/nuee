@@ -258,7 +258,7 @@ nuee group get - photos -o ./back</code></pre>
 
 <h3 id="network"><a href="#network">The network: iroh</a></h3>
 <p>Every peer is an <a href="https://iroh.computer">iroh</a> endpoint whose identity is an Ed25519 public key. Connections are QUIC with TLS 1.3, and both ends authenticate with their keys, so a worker only ever talks to the key in its link. The key exchange is hybrid post-quantum between up-to-date nodes, the identities are classical; what nuee signs and encrypts itself goes through <a href="https://github.com/maxgfr/pqbox">pqbox</a> on top (see <a href="#crypto">Cryptography</a>). Command-line peers try a direct UDP path first; when there is none (a strict firewall, a browser), traffic goes through a relay. Browsers always go through a relay over a WebSocket. The relay forwards encrypted packets and cannot read them.</p>
-<p>Who sees which IP address: the relay operator sees the address of every peer connected to it, and when two command-line peers connect directly they see each other’s address. Other peers never see a browser’s address, except when the presenter turns on direct browser connections (WebRTC): then the presenter’s page and each participant who accepts see each other’s address. The default relays are run by n0 for development and hobby use; for anything else run your own with <code>nuee relay</code> or <code>nuee serve --anchor</code>.</p>
+<p>Who sees which IP address: the relay operator sees the address of every peer connected to it, and when two command-line peers connect directly they see each other’s address. Other peers never see a browser’s address, except when the presenter, or whoever shares files from a tab, turns on direct browser connections (WebRTC): then that page and each participant or receiver who accepts see each other’s address. The default relays are run by n0 for development and hobby use; for anything else run your own with <code>nuee relay</code> or <code>nuee serve --anchor</code>.</p>
 
 <h3 id="link"><a href="#link">The link is a capability</a></h3>
 <p>A link looks like <code>https://nuee.maxgfr.fr/#/J/AGG7…</code>. Everything after <code>#</code> is the fragment, which browsers never send to the web server, so GitHub Pages never sees it. The letter says what the link is:</p>
@@ -544,7 +544,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
 <ul>
   <li><strong>A link holder is a member.</strong> Anyone who sees a link can use what it grants.</li>
   <li><strong>The relay operator</strong> sees IP addresses and traffic volumes, never content. The n0 relays are for development and hobby use.</li>
-  <li><strong>WebRTC</strong>, when the presenter turns it on, shows the presenter and each participant who accepts each other’s IP address. It is off by default and both the switch and the join card say so.</li>
+  <li><strong>WebRTC</strong>, when the presenter or the sharer turns it on, shows that person and each participant or receiver who accepts each other’s IP address. It is off by default, and the switch and the card of the other side say so.</li>
   <li><strong>A coordinator chooses what its workers run.</strong> A task that stays inside its limits can still use all the CPU time it was granted or return nonsense.</li>
   <li><strong>Sybil workers.</strong> Browser identities are free, so a ban costs a cheater a reconnect; in <code>sample</code> mode a wrong result that is neither sampled nor a canary is accepted, and in <code>full</code> mode so is a wrong result two of the cheater’s identities agree on, unless it is sampled. What stops them is the coordinator’s own recompute.</li>
   <li><strong>Tolerances</strong> are room for a dishonest worker: 5 % of a GPU fractal tile, a cosine of 0.966 for embeddings, a logit gap for LLM scores.</li>
@@ -697,7 +697,7 @@ done: 16 tasks, results in nuee-out/skycmd/results.json</code></pre>
 </dl>
 <h3 id="limits"><a href="#limits">Limits, frankly</a></h3>
 <ul>
-  <li>Relay operators see browser IP addresses; WebRTC, when turned on, shows them to the presenter and participants.</li>
+  <li>Relay operators see browser IP addresses; WebRTC, when turned on, shows them to the presenter and participants, or to the sharer and receivers.</li>
   <li>The n0 public relays are for development and hobby use.</li>
   <li>Browser keys are ephemeral, so agreement between two browser peers proves little.</li>
   <li>Mobile tabs stop in the background.</li>

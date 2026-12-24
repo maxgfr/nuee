@@ -821,6 +821,35 @@ fn a_lost_copy_is_kept_until_the_target_is_met_again() {
     assert_eq!(m.blob(&H).map(|b| b.holding().len()), Some(2));
 }
 
+/// Nothing changes in a swarm at rest: its state is not written again at every tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unchanged_state_is_written_once() {
+    let net = bind(231).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("durable.json");
+    let svc = DurabilityService::new(
+        &net,
+        [3; 16],
+        ServiceConfig {
+            tick: Duration::from_millis(50),
+            ..ServiceConfig::default()
+        },
+        Some(path.clone()),
+    )
+    .expect("service");
+    let _task = svc.start().expect("loop");
+    let written = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let start = tokio::time::Instant::now();
+    while written().is_none() {
+        assert!(start.elapsed() < LIMIT, "never written");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let first = written();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(written(), first, "written again");
+}
+
 /// The copy ordered on the only member, with the probe sent along with the order still
 /// unanswered when the copy is confirmed.
 fn confirmed_during_a_probe() -> (DurabilityManager, EndpointId) {

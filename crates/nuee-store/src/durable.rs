@@ -1810,16 +1810,19 @@ mod io {
             }
         }
 
-        fn save(&self, manager: &DurabilityManager) {
+        /// Writes the state, unless the file already holds it (`saved`).
+        fn save(&self, manager: &DurabilityManager, saved: &mut Vec<u8>) {
             let Some(path) = &self.inner.path else {
                 return;
             };
-            if let Err(e) = save_json(path, manager.state()) {
-                tracing::warn!("cannot save {}: {e}", path.display());
+            match save_json(path, manager.state(), saved) {
+                Ok(json) => *saved = json,
+                Err(e) => tracing::warn!("cannot save {}: {e}", path.display()),
             }
         }
 
         async fn run(self, mut rx: mpsc::UnboundedReceiver<Wake>) {
+            let mut saved = Vec::new();
             while let Some(wake) = rx.recv().await {
                 let now = now_ms();
                 let (orders, repairs) = {
@@ -1835,7 +1838,7 @@ mod io {
                     } else {
                         Vec::new()
                     };
-                    self.save(&m);
+                    self.save(&m, &mut saved);
                     (orders, repairs)
                 };
                 for repair in repairs {
@@ -2326,15 +2329,23 @@ mod io {
         res
     }
 
-    fn save_json(path: &std::path::Path, state: &DurableState) -> Result<(), StoreError> {
+    /// Writes `state` to `path` unless it is what was `saved` there; returns what the file holds.
+    fn save_json(
+        path: &std::path::Path,
+        state: &DurableState,
+        saved: &[u8],
+    ) -> Result<Vec<u8>, StoreError> {
         use std::io::Write;
+        let json =
+            serde_json::to_vec_pretty(state).map_err(|e| StoreError::Registry(e.to_string()))?;
+        if json == saved {
+            return Ok(json);
+        }
         let dir = path
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
         std::fs::create_dir_all(dir)?;
-        let json =
-            serde_json::to_vec_pretty(state).map_err(|e| StoreError::Registry(e.to_string()))?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         #[cfg(unix)]
         {
@@ -2345,7 +2356,7 @@ mod io {
         tmp.write_all(&json)?;
         tmp.as_file().sync_all()?;
         tmp.persist(path).map_err(|e| StoreError::Io(e.error))?;
-        Ok(())
+        Ok(json)
     }
 
     // -----------------------------------------------------------------------------------------

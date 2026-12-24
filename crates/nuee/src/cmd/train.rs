@@ -384,8 +384,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .map_err(|e| fail(exit::ERROR, format!("cannot write {}: {e}", path.display())))
 }
 
-/// The highest `checkpoint-<r>.safetensors` in `out`.
-fn last_checkpoint(out: &Path) -> anyhow::Result<Option<(u32, PathBuf)>> {
+/// The last round that `train.json` tells of a run from `init`; `None` when it tells of none.
+fn last_logged_round(out: &Path, init: &str) -> Option<u32> {
+    let text = std::fs::read_to_string(out.join("train.json")).ok()?;
+    let history: History = serde_json::from_str(&text).ok()?;
+    (history.init == init).then(|| history.rounds.iter().map(|r| r.round).max().unwrap_or(0))
+}
+
+/// The `checkpoint-<r>.safetensors` in `out` to go on from: the highest, but not above the last
+/// round of `train.json`. Those are of an earlier run, which `--no-resume` left there.
+fn last_checkpoint(out: &Path, init: &str) -> anyhow::Result<Option<(u32, PathBuf)>> {
     let entries = match std::fs::read_dir(out) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -396,6 +404,7 @@ fn last_checkpoint(out: &Path) -> anyhow::Result<Option<(u32, PathBuf)>> {
             ));
         }
     };
+    let last = last_logged_round(out, init).unwrap_or(u32::MAX);
     let mut best = None;
     for entry in entries {
         let path = entry?.path();
@@ -406,6 +415,7 @@ fn last_checkpoint(out: &Path) -> anyhow::Result<Option<(u32, PathBuf)>> {
             .and_then(|n| n.strip_suffix(".safetensors"))
             .and_then(|n| n.parse::<u32>().ok());
         if let Some(r) = round
+            && r <= last
             && best.as_ref().is_none_or(|(b, _)| r > *b)
         {
             best = Some((r, path));
@@ -625,8 +635,9 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if let Some(lr) = args.inner_lr {
         state.set_inner_lr(lr);
     }
+    let init_hash = prepared.spec.init.to_string();
     if !args.no_resume
-        && let Some((r, path)) = last_checkpoint(&out)?
+        && let Some((r, path)) = last_checkpoint(&out, &init_hash)?
     {
         state.restore(&read_file(&path)?).map_err(|e| {
             fail(
@@ -637,7 +648,6 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         ctx.ui
             .note(&format!("resuming after round {r} from {}", path.display()));
     }
-    let init_hash = prepared.spec.init.to_string();
     let mut history = load_history(&out, &prepared.name, &init_hash, state.round());
     let total = prepared.spec.rounds;
     if state.is_done() {
@@ -982,6 +992,45 @@ mod tests {
 
     fn nowhere(_: &str) -> Option<PathBuf> {
         None
+    }
+
+    /// `--no-resume` leaves the checkpoints of the run before it: a later start goes on from the
+    /// new run, not from the last round of the old one.
+    #[test]
+    fn a_run_resumes_from_its_own_last_round() {
+        let dir = tempfile::tempdir().expect("dir");
+        let write = |init: &str, rounds: u32| {
+            let history = History {
+                name: "toy".into(),
+                init: init.into(),
+                rounds: (1..=rounds)
+                    .map(|round| RoundLog {
+                        round,
+                        loss: None,
+                        accepted: 2,
+                        rejected: 0,
+                        update_norm: 1.0,
+                    })
+                    .collect(),
+            };
+            let text = serde_json::to_vec(&history).expect("json");
+            std::fs::write(dir.path().join("train.json"), text).expect("train.json");
+        };
+        let last = || {
+            let found = last_checkpoint(dir.path(), "init").expect("readable");
+            found.map(|(round, _)| round)
+        };
+        assert_eq!(last(), None);
+        for round in 1..=10 {
+            std::fs::write(checkpoint_file(dir.path(), round), b"").expect("checkpoint");
+        }
+        assert_eq!(last(), Some(10), "without a log, the files say it");
+        write("init", 10);
+        assert_eq!(last(), Some(10));
+        write("init", 1);
+        assert_eq!(last(), Some(1));
+        write("another model", 1);
+        assert_eq!(last(), Some(10), "the log of another model says nothing");
     }
 
     #[test]

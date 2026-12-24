@@ -13,7 +13,7 @@
 //! - `POST /sites {link}` ⇒ `{id, path}`, `DELETE /sites/<id>`
 //! - `POST /services {id, link}` ⇒ `{id, path}`, `DELETE /services/<id>`
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -549,6 +549,8 @@ struct Book {
     jobs: BTreeMap<u32, JobRecord>,
     /// Core job number ⇒ anchor job id, for running jobs.
     core: HashMap<u32, u32>,
+    /// Running jobs whose record is newer than its file.
+    unsaved: BTreeSet<u32>,
     sites: Vec<SiteRecord>,
     services: Vec<ServiceRecord>,
 }
@@ -614,6 +616,9 @@ pub(crate) enum AnchorEnd {
 
 /// How often a keeper that took over looks for one that comes before it and coordinates too.
 const GIVE_WAY_POLL: Duration = Duration::from_secs(20);
+/// How often the records of running jobs are written. An anchor killed in between does the tasks
+/// of that time again.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// Time an anchor keeps serving the roster after handing off, so that members read it.
 const HANDOFF_GRACE: Duration = Duration::from_secs(15);
@@ -812,6 +817,31 @@ impl Anchor {
         Ok(())
     }
 
+    /// Whether a job has news that [`Anchor::save_jobs`] has not written yet.
+    async fn has_unsaved(&self) -> bool {
+        !self.book.lock().await.unsaved.is_empty()
+    }
+
+    /// Writes the records of the jobs that have news. The outputs they name are made to
+    /// survive a crash first.
+    async fn save_jobs(&self) -> anyhow::Result<()> {
+        if !self.has_unsaved().await {
+            return Ok(());
+        }
+        self.sync(&self.hub).await?;
+        let mut book = self.book.lock().await;
+        let mut res = Ok(());
+        for id in std::mem::take(&mut book.unsaved) {
+            if let Some(rec) = book.jobs.get(&id)
+                && let Err(e) = self.save_job(rec)
+            {
+                book.unsaved.insert(id);
+                res = Err(e);
+            }
+        }
+        res
+    }
+
     /// Keeps in the records what the coordinator says of the tasks of running jobs.
     async fn note(&self, e: &Event) -> anyhow::Result<()> {
         let only = match e {
@@ -833,8 +863,16 @@ impl Anchor {
             if let Some(rec) = book.jobs.get_mut(&id)
                 && rec.note(e)
             {
-                self.save_job(rec)?;
+                book.unsaved.insert(id);
             }
+        }
+        drop(book);
+        // An output found wrong must not be taken for a good one after a restart.
+        if matches!(
+            e,
+            Event::Mismatch { .. } | Event::Banned { .. } | Event::TaskFailed { .. }
+        ) {
+            self.save_jobs().await?;
         }
         Ok(())
     }
@@ -1043,7 +1081,6 @@ impl Anchor {
             .add_bytes(Bytes::copy_from_slice(output))
             .await
             .context("storing an output")?;
-        self.sync(&self.hub).await?;
         let mut book = self.book.lock().await;
         let Some(id) = book.core.get(&core).copied() else {
             tracing::debug!(core, "output of an unknown job");
@@ -1051,14 +1088,14 @@ impl Anchor {
         };
         if let Some(rec) = book.jobs.get_mut(&id) {
             rec.done.insert(task, hash.to_string());
-            let rec = rec.clone();
-            self.save_job(&rec)?;
+            book.unsaved.insert(id);
         }
         Ok(())
     }
 
     /// A job is over: its outputs become one encrypted bundle served as an `F` link.
     async fn finished(&self, core: u32, failed: u32) -> anyhow::Result<()> {
+        self.save_jobs().await?;
         let mut book = self.book.lock().await;
         let Some(id) = book.core.remove(&core) else {
             return Ok(());
@@ -2336,7 +2373,11 @@ pub(crate) async fn run_anchor(
     let mut give_way = tokio::time::interval(super::group::group_time(GIVE_WAY_POLL));
     give_way.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     give_way.tick().await;
+    // Writing the record of a long job again for each of its tasks costs more than the tasks.
+    let mut save = tokio::time::interval(SAVE_EVERY);
+    save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let unsaved = anchor.has_unsaved().await;
         let handoff = async {
             match &anchor.group {
                 Some(g) => g.handoff.notified().await,
@@ -2356,6 +2397,12 @@ pub(crate) async fn run_anchor(
                 tokio::time::sleep(super::group::group_time(HANDOFF_GRACE)).await;
                 end = AnchorEnd::HandedOff;
                 break;
+            }
+            _ = save.tick(), if unsaved => {
+                if let Err(e) = anchor.save_jobs().await {
+                    tracing::error!("{e:#}");
+                    ctx.ui.note(&format!("error: {e:#}"));
+                }
             }
             _ = give_way.tick(), if !before.is_empty() => {
                 if anchor.book.lock().await.core.is_empty()
@@ -2392,6 +2439,9 @@ pub(crate) async fn run_anchor(
         }
     }
 
+    if let Err(e) = anchor.save_jobs().await {
+        tracing::error!("{e:#}");
+    }
     ctx.ui.emit("stopped", json!({}));
     if anchor.handle.shutdown().await.is_err() {
         tracing::debug!("the coordinator had already stopped");

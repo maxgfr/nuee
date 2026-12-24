@@ -160,3 +160,69 @@ async fn exec_trainer_round_through_the_native_runner() {
         );
     }
 }
+
+/// A directory that holds the rounds of another initial model: they are not taken for this one.
+#[test]
+fn a_run_does_not_go_on_from_the_checkpoints_of_another_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).expect("mkdir");
+    let params = |v: f32| Params::new(vec![("w".into(), vec![2], vec![v; 2])]).expect("params");
+    let init = |v: f32| params(v).to_safetensors().expect("safetensors");
+    std::fs::write(dir.path().join("init.safetensors"), init(1.0)).expect("init");
+    let job = format!(
+        "name = \"m\"\nkind = \"train\"\n[train]\nrounds = 1\ninner_steps = 1\nworkers = 1\n\
+         init = \"init.safetensors\"\ntrainer = \"exec\"\n[exec]\nrepo = \"{REPO}\"\n\
+         rev = \"{}\"\nargv = [\"python3\", \"train.py\"]\n",
+        "a".repeat(40)
+    );
+    std::fs::write(dir.path().join("job.toml"), job).expect("job");
+
+    // The only round of a run that started from the values given.
+    let trained = |v: f32| {
+        let bytes = init(v);
+        let spec = TrainSpec {
+            rounds: 1,
+            inner_steps: 1,
+            workers: 1,
+            outer_lr: 0.7,
+            outer_momentum: 0.9,
+            init: Hash::of(&bytes),
+            trainer: TrainerKind::Exec,
+            codec: DeltaCodec::F32,
+            trim: 0.2,
+            cos_min: 0.0,
+            norm_max_ratio: 3.0,
+        };
+        let mut state = TrainState::new(spec, params(v), 5).expect("state");
+        let task = state.round_tasks(0).remove(0);
+        let output = ExecEncoder::new()
+            .encode(0, DeltaCodec::F32, &bytes, &init(v + 0.1))
+            .expect("encode");
+        state.ingest(&task, &output).expect("ingest");
+        state.finish_round().expect("round");
+        std::fs::write(
+            out.join("checkpoint-1.safetensors"),
+            state.checkpoint().expect("checkpoint"),
+        )
+        .expect("write");
+        let log = serde_json::json!({
+            "name": "m",
+            "init": Hash::of(&bytes).to_string(),
+            "rounds": [{ "round": 1, "loss": null, "accepted": 1, "rejected": 0, "update_norm": 1.0 }],
+        });
+        std::fs::write(out.join("train.json"), log.to_string()).expect("log");
+        Command::new(env!("CARGO_BIN_EXE_nuee"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(["train", "job.toml", "--ephemeral", "--out", "out"])
+            .output()
+            .expect("nuee")
+    };
+    let own = trained(1.0);
+    assert!(own.status.success(), "{own:?}");
+    let other = trained(2.0);
+    assert!(!other.status.success(), "{other:?}");
+    let err = String::from_utf8_lossy(&other.stderr);
+    assert!(err.contains("another initial model"), "{err}");
+}

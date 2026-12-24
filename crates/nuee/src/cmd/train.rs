@@ -424,6 +424,14 @@ fn last_checkpoint(out: &Path, init: &str) -> anyhow::Result<Option<(u32, PathBu
     Ok(best)
 }
 
+/// Whether `train.json` tells of a run that started from another model than `init`.
+fn of_another_model(out: &Path, init: &str) -> bool {
+    std::fs::read_to_string(out.join("train.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<History>(&text).ok())
+        .is_some_and(|h| h.init != init)
+}
+
 fn load_history(out: &Path, name: &str, init: &str, upto: u32) -> History {
     let fresh = History {
         name: name.into(),
@@ -639,6 +647,13 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if !args.no_resume
         && let Some((r, path)) = last_checkpoint(&out, &init_hash)?
     {
+        if of_another_model(&out, &init_hash) {
+            return Err(usage(format!(
+                "{} holds a run from another initial model: give another --out, or \
+                 --no-resume to start over there",
+                out.display()
+            )));
+        }
         state.restore(&read_file(&path)?).map_err(|e| {
             fail(
                 exit::ERROR,

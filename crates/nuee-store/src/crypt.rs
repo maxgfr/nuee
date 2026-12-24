@@ -403,8 +403,7 @@ mod native {
             safe_components(name.as_bytes())?;
             let f = File::open(path)?;
             let len = f.metadata()?.len();
-            let mut h = header(tar::EntryType::Regular, len, 0o644);
-            builder.append_data(&mut h, name, f.take(len))?;
+            add_file(builder, f, name, len)?;
             *files += 1;
         } else if ft.is_dir() {
             safe_components(name.as_bytes())?;
@@ -426,6 +425,26 @@ mod native {
             }
         } else {
             skipped.push(path.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Packs the first `len` bytes of `from`. A log or a database may be cut while it is read:
+    /// with fewer bytes than its header says, the rest of the archive could not be read back.
+    fn add_file<W: io::Write>(
+        builder: &mut tar::Builder<W>,
+        from: impl Read,
+        name: &str,
+        len: u64,
+    ) -> Result<(), StoreError> {
+        let mut h = header(tar::EntryType::Regular, len, 0o644);
+        let mut from = from.take(len);
+        builder.append_data(&mut h, name, &mut from)?;
+        if from.limit() > 0 {
+            return Err(StoreError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{name} got shorter while it was read; try again"),
+            )));
         }
         Ok(())
     }
@@ -502,6 +521,21 @@ mod native {
             }
         }
         Ok(written)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A file cut while it is read would shift every file after it in the archive.
+        #[test]
+        fn a_file_that_shrinks_while_it_is_packed_is_an_error() {
+            let mut builder = tar::Builder::new(Vec::new());
+            add_file(&mut builder, &b"whole"[..], "a", 5).expect("whole");
+            add_file(&mut builder, &b"longer now"[..], "b", 6).expect("cut at its first size");
+            let err = add_file(&mut builder, &b"cut"[..], "log", 2000).expect_err("cut");
+            assert!(err.to_string().contains("log"), "{err}");
+        }
     }
 }
 

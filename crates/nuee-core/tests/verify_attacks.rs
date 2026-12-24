@@ -456,3 +456,18 @@ fn a_check_the_coordinator_could_not_run_goes_to_another_peer() {
         assert!(banned(&out).is_empty());
     }
 }
+
+/// The host has the bytes: the coordinator of a long job does not keep them too.
+#[test]
+fn an_accepted_output_is_not_kept_in_memory() {
+    let mut c = coordinator(1, 0);
+    submit(&mut c, VerifyMode::Sample, 0, 0, 1);
+    let runs = local_runs(&c.local_slots(1, 1));
+    let run = runs.first().expect("a task");
+    let out = c.local_done(2, run.lease, Outcome::Ok(truth(&bytes(&run.input))));
+    let kept = out.iter().find_map(|a| match a {
+        Action::Accepted { output, .. } => Some(std::sync::Arc::strong_count(output)),
+        _ => None,
+    });
+    assert_eq!(kept, Some(1));
+}

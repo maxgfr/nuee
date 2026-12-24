@@ -1121,7 +1121,7 @@ impl Coordinator {
         if n == 0 {
             return None;
         }
-        let exact = matches!(j.cmp, Cmp::Exact);
+        let by_hash = !matches!(j.cmp, Cmp::Custom(_));
         let start = self.rng.random_range(0..n);
         for k in 0..n.min(8) {
             let task = *j.known.get((start + k) % n)?;
@@ -1129,7 +1129,7 @@ impl Coordinator {
             let usable = t
                 .accepted
                 .as_ref()
-                .is_some_and(|a| exact || a.output.is_some());
+                .is_some_and(|a| by_hash || a.output.is_some());
             if t.verified
                 && t.local_checked
                 && usable
@@ -1624,7 +1624,7 @@ impl Coordinator {
         let mut accepted_by = None;
         if after.0.is_some()
             && after.0 != before.0
-            && let Some(acc) = &t.accepted
+            && let Some(acc) = &mut t.accepted
         {
             accepted_by = Some(acc.by);
             emits.push(Action::Event(Event::TaskAccepted {
@@ -1642,6 +1642,11 @@ impl Coordinator {
                     by: acc.by,
                     ms: acc.ms,
                 });
+            }
+            // The host has the bytes now, and only a tolerance needs them to compare: a long
+            // job would otherwise keep all its outputs in memory.
+            if !matches!(j.cmp, Cmp::Custom(_)) {
+                acc.output = None;
             }
         }
         match (before.1, after.1) {

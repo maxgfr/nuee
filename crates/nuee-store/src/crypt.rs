@@ -400,12 +400,14 @@ mod native {
         if ft.is_symlink() {
             skipped.push(path.to_path_buf());
         } else if ft.is_file() {
+            safe_components(name.as_bytes())?;
             let f = File::open(path)?;
             let len = f.metadata()?.len();
             let mut h = header(tar::EntryType::Regular, len, 0o644);
             builder.append_data(&mut h, name, f.take(len))?;
             *files += 1;
         } else if ft.is_dir() {
+            safe_components(name.as_bytes())?;
             let mut h = header(tar::EntryType::Directory, 0, 0o755);
             builder.append_data(&mut h, format!("{name}/"), io::empty())?;
             let mut children = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
@@ -634,6 +636,25 @@ mod tests {
             b"a\\b",
         ] {
             assert!(safe_components(bad).is_err(), "{:?}", bad);
+        }
+    }
+
+    /// What extraction refuses is refused here: the archive would otherwise take the place of a
+    /// good one and never open.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[test]
+    fn a_name_that_cannot_be_extracted_is_not_packed() {
+        let dir = tempfile::tempdir().expect("dir");
+        for name in ["two\nlines", "back\\slash"] {
+            let folder = dir.path().join("folder");
+            std::fs::create_dir_all(&folder).expect("dir");
+            let bad = folder.join(name);
+            std::fs::write(&bad, b"x").expect("file");
+            for path in [bad.clone(), folder] {
+                let err = pack(&[path]).expect_err("refused");
+                assert!(matches!(err, StoreError::UnsafePath(_)), "{err}");
+            }
+            std::fs::remove_file(bad).expect("remove");
         }
     }
 }

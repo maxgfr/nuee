@@ -379,3 +379,47 @@ fn a_job_is_not_done_while_a_banned_peer_still_has_outputs_in_it() {
     }
     assert!(caught > 8, "caught in {caught} runs only");
 }
+
+/// Two workers, one of them too slow once: with nobody else able to give the second execution,
+/// it gets the task again.
+#[test]
+fn a_peer_that_timed_out_once_gets_the_task_again_when_nobody_else_can() {
+    let mut c = coordinator(0, 0);
+    submit(&mut c, VerifyMode::Full, 0, 0, 1);
+    let (a, b) = (key(1).public(), key(2).public());
+    c.admitted(0, a, caps(), key(1).verify_key());
+    c.admitted(0, b, caps(), key(2).verify_key());
+    let got = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
+    let l = got.first().expect("a lease");
+    let answer = truth(&bytes(&l.input));
+    c.handle(2, a, result(1, l.lease, answer.clone()));
+    let got = leases(&c.handle(3, b, Msg::Want { slots: 1 }), b);
+    assert_eq!(got.len(), 1, "the second execution");
+    let late = 4 + u64::from(got[0].deadline_ms);
+    c.tick(late);
+    let got = leases(&c.handle(late + 1, b, Msg::Want { slots: 1 }), b);
+    let l = got.first().expect("nobody else can run it");
+    let out = c.handle(late + 2, b, result(2, l.lease, answer));
+    assert!(job_done(&out));
+}
+
+/// A worker that never answers is no reason for the coordinator to leave a result unchecked.
+#[test]
+fn a_silent_peer_does_not_keep_the_coordinator_from_checking() {
+    let mut c = coordinator(0, 1);
+    submit(&mut c, VerifyMode::Full, 0, 0, 1);
+    let (a, silent) = (key(1).public(), key(2).public());
+    c.admitted(0, a, caps(), key(1).verify_key());
+    c.admitted(0, silent, caps(), key(2).verify_key());
+    let got = leases(&c.handle(1, a, Msg::Want { slots: 1 }), a);
+    let l = got.first().expect("a lease");
+    c.handle(2, a, result(1, l.lease, truth(&bytes(&l.input))));
+    let got = leases(&c.handle(3, silent, Msg::Want { slots: 2 }), silent);
+    assert_eq!(got.len(), 1);
+    let late = 4 + u64::from(got[0].deadline_ms);
+    c.tick(late);
+    let runs = local_runs(&c.local_slots(late + 1, 1));
+    let run = runs.first().expect("the coordinator checks it");
+    let out = c.local_done(late + 2, run.lease, Outcome::Ok(truth(&bytes(&run.input))));
+    assert!(job_done(&out));
+}

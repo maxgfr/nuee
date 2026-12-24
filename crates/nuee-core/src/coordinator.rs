@@ -1056,7 +1056,6 @@ impl Coordinator {
     fn assign_one(&mut self, peer: EndpointId, caps: &Caps) -> bool {
         let ids: Vec<u32> = self.jobs.keys().copied().collect();
         let n = ids.len();
-        let peer_count = self.peers.len();
         for k in 0..n {
             let idx = (self.rr + k) % n;
             let Some(&job) = ids.get(idx) else {
@@ -1083,7 +1082,7 @@ impl Coordinator {
                     return true;
                 }
             }
-            if let Some(task) = self.pick_task(job, peer, peer_count) {
+            if let Some(task) = self.pick_task(job, peer) {
                 self.issue(peer, job, task);
                 self.rr = (idx + 1) % n;
                 return true;
@@ -1120,9 +1119,10 @@ impl Coordinator {
         None
     }
 
-    fn pick_task(&mut self, job: u32, peer: EndpointId, peer_count: usize) -> Option<u32> {
+    fn pick_task(&mut self, job: u32, peer: EndpointId) -> Option<u32> {
         let can_local = self.can_local_job(job);
         let max = self.cfg.max_attempts;
+        let peers = &self.peers;
         let j = self.jobs.get_mut(&job)?;
         let mode = j.mode();
         let mut i = 0;
@@ -1136,7 +1136,17 @@ impl Coordinator {
                 t.queued = t.queued.saturating_sub(1);
                 continue;
             }
-            let soft_blocked = t.soft.contains(&peer) && t.soft.len() < peer_count;
+            // A peer that failed this task leaves it to those that have not tried it, and its
+            // check to the coordinator, but only as long as one of them can take it.
+            let soft_blocked = t.soft.contains(&peer)
+                && ((can_local && !t.results.is_empty())
+                    || peers.iter().any(|(p, state)| {
+                        !t.soft.contains(p)
+                            && !t.runners.contains(p)
+                            && !t.barred(p, max)
+                            && !j.refused.contains(p)
+                            && routable(&state.caps, &j.manifest)
+                    }));
             if t.runners.contains(&peer) || soft_blocked || t.barred(&peer, max) {
                 i += 1;
                 continue;
@@ -1287,9 +1297,11 @@ impl Coordinator {
                         && t.in_flight == 0
                         && !t.results.is_empty()
                         && t.results.iter().all(|e| e.by != me)
-                        && able
-                            .iter()
-                            .all(|p| t.runners.contains(p) || t.results.iter().any(|e| e.by == *p))
+                        && able.iter().all(|p| {
+                            t.runners.contains(p)
+                                || t.soft.contains(p)
+                                || t.results.iter().any(|e| e.by == *p)
+                        })
                 })
             });
             if let Some(task) = found {

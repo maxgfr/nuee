@@ -455,12 +455,18 @@ impl JobRecord {
                     confirmed: false,
                     disputed: false,
                 };
-                match self.checks.get_mut(task) {
+                match self.checks.get(task) {
                     Some(c) if c.by == check.by && !c.disputed => false,
-                    _ => {
+                    old => {
+                        let replaced = old.is_some_and(|c| c.by != check.by);
                         self.checks.insert(*task, check);
                         // Otherwise the output follows, and is saved with this.
-                        self.done.contains_key(task)
+                        let known = self.done.contains_key(task);
+                        if replaced {
+                            // It is still the output of the other peer.
+                            self.done.remove(task);
+                        }
+                        known
                     }
                 }
             }
@@ -3158,6 +3164,23 @@ mod tests {
             redo: 2,
         }));
         assert_eq!(rec.done.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    /// The coordinator replaced a wrong output: until its own is stored, a restart has none.
+    #[test]
+    fn a_replaced_output_is_not_taken_for_the_one_that_replaces_it() {
+        let accepted = |by: u8| Event::TaskAccepted {
+            job: 0,
+            task: 0,
+            by: id(by),
+            ms: None,
+        };
+        let mut rec = job(1, "j", JobState::Running);
+        rec.note(&accepted(1));
+        rec.done.insert(0, "wrong".into());
+        assert!(rec.note(&accepted(2)));
+        assert_eq!(rec.checks[&0].by, id(2).to_string());
+        assert_eq!(rec.done.get(&0), None);
     }
 
     #[test]

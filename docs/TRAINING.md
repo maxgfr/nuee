@@ -140,8 +140,9 @@ step-based flags `--steps`, `--stop-after` and `--init-params`. Setup and comman
 
 ## Limits
 
-- A round waits for `workers` deltas unless `--min-workers` and `--round-timeout` say otherwise.
-  A lease whose worker leaves or misses its deadline is handed to another worker.
+- A round waits for `workers` deltas and the checks drawn for them unless `--min-workers` and
+  `--round-timeout` say otherwise. A lease whose worker leaves or misses its deadline is handed
+  to another worker.
 - DiLoCo with few workers and a large H can drift from what one machine would train; keep H
   modest (hundreds of steps) and watch the loss in `train.json`.
 - The toy trainer and the skycmd adapter are the two trainers that exist. Other models need a

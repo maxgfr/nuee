@@ -1085,3 +1085,139 @@ max_bad = 0.01
     }
     assert_eq!(std::fs::read(out.join("tiles.out")).expect("merged"), all);
 }
+
+/// A worker whose deltas change nothing.
+struct Idle(nuee_train::Params);
+
+impl nuee_net::TaskExec for Idle {
+    fn run<'a>(
+        &'a self,
+        _: &'a nuee_proto::Lease,
+        _: &'a nuee_proto::Manifest,
+        _: Option<bytes::Bytes>,
+        _: bytes::Bytes,
+    ) -> nuee_net::driver::BoxFut<'a, nuee_core::Outcome> {
+        use nuee_train::codec::{encode_delta, with_loss};
+        let layout = self.0.layout();
+        let zeros = vec![0.0; layout.total()];
+        let delta = encode_delta(
+            nuee_proto::DeltaCodec::F32,
+            &layout,
+            &zeros,
+            &mut Vec::new(),
+        );
+        Box::pin(async move { nuee_core::Outcome::Ok(with_loss(delta.expect("delta"), 0.1)) })
+    }
+}
+
+/// A round is built from checked deltas: the forged one that a check exposes is replaced by the
+/// coordinator's own, even when it was the last to arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_delta_is_replaced_before_its_round_closes() {
+    use nuee_train::{Params, TrainState};
+
+    let golden = golden_module().with_file_name("toy-trainer.wasm");
+    let module = std::fs::read(&golden).expect("golden trainer");
+    let data = std::fs::read(golden.with_file_name("optdigits.bin")).expect("golden data");
+    let runner = nuee_exec::WasmRunner::new(nuee_exec::RunnerConfig::default()).expect("runner");
+    let hash = runner.prepare(&module).expect("prepare").hash;
+    let run = |lease: &[u8]| {
+        let limits = nuee_exec::RunLimits {
+            deadline: Duration::from_secs(60),
+            max_memory: 1 << 30,
+            max_output: 8 << 20,
+        };
+        let input = nuee_proto::build_envelope(&[&data], lease);
+        runner.run(&hash, &input, &limits).expect("trainer")
+    };
+    let init = run(&[b"NIN1".as_slice(), &7u64.to_le_bytes()].concat());
+    let params = Params::from_safetensors(&init).expect("params");
+
+    let (_relay, url) = start_relay();
+    let coord = Node::new();
+    let dir = coord.path();
+    std::fs::create_dir(dir.join("data")).expect("mkdir");
+    std::fs::write(dir.join("data/optdigits.bin"), &data).expect("data");
+    std::fs::write(dir.join("trainer.wasm"), &module).expect("module");
+    std::fs::write(dir.join("init.safetensors"), &init).expect("init");
+    std::fs::write(
+        dir.join("job.toml"),
+        "name = \"toy\"\nkind = \"train\"\nsample = 1.0\n[train]\nrounds = 1\ninner_steps = 5\n\
+         workers = 1\ninit = \"init.safetensors\"\ntrainer = \"wasm\"\nmodule = \"trainer.wasm\"\n\
+         [inputs]\ndir = \"data\"\n",
+    )
+    .expect("job");
+    let mut cmd = coord.cmd();
+    cmd.args(["train", "job.toml", "--json", "--ephemeral", "--out", "out"])
+        .args(["--seed", "5", "--local-slots", "0", "--wait-peers", "1"])
+        .args(["--relay", &url]);
+    let mut train = Guard::spawn(cmd);
+    let link = event(&train.line(|l| is_event(l, "link")));
+    let link = nuee_proto::Link::parse(link["link"].as_str().expect("url")).expect("link");
+    let nuee_proto::Link::Job(link) = link else {
+        panic!("not a job link");
+    };
+
+    let net = nuee_net::Net::bind(nuee_net::NetConfig {
+        secret: nuee_proto::SecretKey::from_bytes(&[91; 32]),
+        relay: nuee_net::RelayChoice::Custom(vec![url.parse().expect("relay")]),
+        relay_only: false,
+        alpns: Vec::new(),
+    })
+    .await
+    .expect("bind");
+    let hub = nuee_store::StoreHub::memory(&net, nuee_store::HubConfig::default());
+    let caps = nuee_proto::Caps {
+        agent: nuee_proto::BoundedString::try_from("test").expect("agent"),
+        browser: false,
+        cpu_slots: 1,
+        gpu: None,
+        mem_mb: 1024,
+        kinds: nuee_proto::TaskKind::TrainWasm.bit(),
+        cached: nuee_proto::BoundedVec::new(),
+        exec_allow: nuee_proto::BoundedVec::new(),
+        store_quota_mb: 0,
+        relay: None,
+        rtc: false,
+    };
+    let cfg = nuee_core::WorkerConfig {
+        caps,
+        limits: nuee_proto::LocalLimits::default(),
+    };
+    let idle = std::sync::Arc::new(Idle(params.clone()));
+    let _worker = nuee_net::join(&net, &link, cfg, idle, std::sync::Arc::new(hub))
+        .await
+        .expect("join");
+
+    let rest = tokio::task::spawn_blocking(move || (train.wait(), train.rest()));
+    let (status, lines) = rest.await.expect("coordinator");
+    assert!(status.success(), "{lines:?}");
+    assert!(lines.iter().any(|l| is_event(l, "banned")), "{lines:?}");
+
+    // What the round gives with the trainer's own delta.
+    let spec = nuee_proto::TrainSpec {
+        rounds: 1,
+        inner_steps: 5,
+        workers: 1,
+        outer_lr: 0.7,
+        outer_momentum: 0.9,
+        init: Hash::of(&init),
+        trainer: nuee_proto::TrainerKind::Wasm,
+        codec: nuee_proto::DeltaCodec::F32,
+        trim: 0.2,
+        cos_min: 0.0,
+        norm_max_ratio: 3.0,
+    };
+    let mut want = TrainState::new(spec, params, 5).expect("state");
+    let task = want.round_tasks(0).remove(0);
+    let output = run(&want.task_input(&task));
+    want.ingest(&task, &output).expect("ingest");
+    want.finish_round().expect("round");
+    let got = std::fs::read(coord.path().join("out/checkpoint-1.safetensors")).expect("model");
+    let got = Params::from_safetensors(&got).expect("params");
+    // The parameters, not the bytes: the metadata of a file come in no fixed order.
+    assert!(
+        got.data == want.params().data,
+        "the model was built from the forged delta"
+    );
+}

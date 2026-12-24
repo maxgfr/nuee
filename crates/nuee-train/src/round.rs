@@ -195,6 +195,11 @@ impl TrainState {
         Ok(())
     }
 
+    /// Drops what `slot` delivered this round, so that another output can take its place.
+    pub fn withdraw(&mut self, slot: u16) {
+        self.pending.remove(&slot);
+    }
+
     /// Aggregates the deltas received this round and applies the outer step. On
     /// [`TrainError::NoDelta`] the round stays open and nothing changes.
     pub fn finish_round(&mut self) -> Result<RoundReport, TrainError> {

@@ -1,15 +1,16 @@
 //! DiLoCo runs hosted by a browser: `host()` with `kind: 'trainWasm'` and a `train` spec.
 //!
 //! Each round is one job of `workers` tasks built by nuee-train's [`TrainState`]; accepted
-//! outputs are ingested, the round is closed once every task is in (or the job ended with at
-//! least one delta), and the next round is submitted. The page sees the usual events plus
+//! outputs are ingested, the round is closed once every task is settled, its check included
+//! (with at least one delta), and the next round is submitted. The page sees the usual events plus
 //! `trainRound` after every round and `trainDone` with the final parameters.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use nuee_net::HostEvent;
-use nuee_proto::{DeltaCodec, Hash, TaskKind, TrainSpec, TrainerKind};
+use nuee_proto::limits::MAX_INLINE_INPUT;
+use nuee_proto::{DeltaCodec, EndpointId, Hash, TaskKind, TrainSpec, TrainerKind};
 use nuee_train::{Params, TrainState, TrainTask};
 use tokio::sync::mpsc;
 use wasm_bindgen::JsValue;
@@ -135,18 +136,28 @@ struct Base {
 struct Round {
     job: u32,
     tasks: BTreeMap<u32, TrainTask>,
-    seen: BTreeSet<u32>,
+    /// Whose output each task has: a check may still replace it until the job is done.
+    from: BTreeMap<u32, EndpointId>,
+    /// The inputs served as blobs, dropped with the job: the store would be full after a few
+    /// rounds of a large model.
+    stored: Vec<Hash>,
 }
 
 async fn submit_round(host: &Host, base: &Base, state: &TrainState) -> Result<Round, WebError> {
     let tasks = state.round_tasks(state.round());
+    let inputs: Vec<Vec<u8>> = tasks.iter().map(|t| state.task_input(t)).collect();
+    let stored = inputs
+        .iter()
+        .filter(|i| i.len() > MAX_INLINE_INPUT)
+        .map(|i| Hash::of(i))
+        .collect();
     let job = JobInput {
         name: base.name.clone(),
         kind: TaskKind::TrainWasm,
         module: base.module.clone(),
         max_memory: base.max_memory,
         assets: base.assets.clone(),
-        inputs: tasks.iter().map(|t| state.task_input(t)).collect(),
+        inputs,
         verify: base.verify,
         compare: base.compare.clone(),
         deadline_ms: base.deadline_ms,
@@ -164,8 +175,23 @@ async fn submit_round(host: &Host, base: &Base, state: &TrainState) -> Result<Ro
             .into_iter()
             .map(|t| (u32::from(t.worker_slot), t))
             .collect(),
-        seen: BTreeSet::new(),
+        from: BTreeMap::new(),
+        stored,
     })
+}
+
+/// Drops a finished round from the coordinator, and its inputs from the store. Returns false
+/// while the job is not finished.
+async fn forget(host: &Host, job: u32, stored: &[Hash]) -> bool {
+    if !matches!(host.handle.forget(job).await, Ok(true)) {
+        return false;
+    }
+    for hash in stored {
+        if let Err(e) = host.hub.untag(&nuee_store::blob_tag(*hash)).await {
+            web_sys::console::warn_1(&JsValue::from_str(&format!("round input kept: {e}")));
+        }
+    }
+    true
 }
 
 fn train_err(e: &nuee_train::TrainError) -> WebError {
@@ -225,34 +251,56 @@ async fn drive(
 ) {
     let mut round = Some(first);
     let mut started = js_sys::Date::now();
-    let mut to_forget: BTreeSet<u32> = BTreeSet::new();
+    let mut to_forget: BTreeMap<u32, Vec<Hash>> = BTreeMap::new();
     while let Some(ev) = rx.recv().await {
         let mut close = false;
         match (&ev, round.as_mut()) {
             (
                 HostEvent::Accepted {
-                    job, task, output, ..
+                    job,
+                    task,
+                    by,
+                    output,
+                    ..
                 },
                 Some(r),
             ) if *job == r.job => {
-                if r.seen.insert(*task)
-                    && let Some(t) = r.tasks.get(task)
-                    && let Err(e) = state.ingest(t, output)
-                {
-                    web_sys::console::warn_1(&JsValue::from_str(&format!(
-                        "training task {task}: unusable output ({e}); left out of the round"
-                    )));
+                if let Some(t) = r.tasks.get(task) {
+                    r.from.insert(*task, *by);
+                    state.withdraw(t.worker_slot);
+                    if let Err(e) = state.ingest(t, output) {
+                        web_sys::console::warn_1(&JsValue::from_str(&format!(
+                            "training task {task}: unusable output ({e}); left out of the round"
+                        )));
+                    }
                 }
-                close = r.seen.len() == r.tasks.len();
+            }
+            (HostEvent::Event(nuee_core::Event::TaskFailed { job, task, .. }), Some(r))
+                if *job == r.job =>
+            {
+                r.from.remove(task);
+                if let Some(t) = r.tasks.get(task) {
+                    state.withdraw(t.worker_slot);
+                }
+            }
+            (HostEvent::Event(nuee_core::Event::Banned { peer, .. }), Some(r)) => {
+                for (task, t) in &r.tasks {
+                    if r.from.get(task) == Some(peer) {
+                        r.from.remove(task);
+                        state.withdraw(t.worker_slot);
+                    }
+                }
             }
             (HostEvent::Event(nuee_core::Event::JobDone { job, .. }), Some(r)) if *job == r.job => {
                 close = true;
             }
             (HostEvent::Event(nuee_core::Event::JobDone { job, .. }), _)
-                if to_forget.contains(job) =>
+                if to_forget.contains_key(job) =>
             {
-                if matches!(host.handle.forget(*job).await, Ok(true)) {
-                    to_forget.remove(job);
+                if let Some(stored) = to_forget.remove(job)
+                    && !forget(&host, *job, &stored).await
+                {
+                    to_forget.insert(*job, stored);
                 }
             }
             _ => {}
@@ -281,8 +329,8 @@ async fn drive(
                 continue;
             }
         };
-        if !matches!(host.handle.forget(done.job).await, Ok(true)) {
-            to_forget.insert(done.job);
+        if !forget(&host, done.job, &done.stored).await {
+            to_forget.insert(done.job, done.stored);
         }
         sink.event(
             "trainRound",

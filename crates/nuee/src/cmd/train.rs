@@ -459,37 +459,52 @@ fn load_history(out: &Path, name: &str, init: &str, upto: u32) -> History {
 
 struct Session<'a> {
     ctx: &'a Ctx,
+    hub: StoreHub,
     handle: CoordinatorHandle,
     peers: BTreeSet<EndpointId>,
     banned: u32,
-    /// Collected rounds whose job is dropped from the coordinator once it is finished.
-    to_forget: BTreeSet<u32>,
+    /// Collected rounds whose job is dropped from the coordinator once it is finished, with
+    /// the inputs then dropped from the store: it would be full after a few rounds of a
+    /// large model.
+    to_forget: BTreeMap<u32, Vec<Hash>>,
 }
 
 enum Step {
     Accepted {
         job: u32,
         task: u32,
+        by: EndpointId,
         output: Arc<[u8]>,
+    },
+    TaskFailed {
+        job: u32,
+        task: u32,
     },
     JobDone {
         job: u32,
     },
+    /// The coordinator dropped everything this peer produced.
+    Banned(EndpointId),
     PeerJoined,
     Other,
 }
 
 impl Session<'_> {
     /// Frees the slot of a collected round's job once the coordinator has finished it.
-    async fn forget(&mut self, job: u32) -> anyhow::Result<()> {
-        self.to_forget.insert(job);
+    async fn forget(&mut self, job: u32, inputs: Vec<Hash>) -> anyhow::Result<()> {
+        self.to_forget.insert(job, inputs);
         if self
             .handle
             .forget(job)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?
         {
-            self.to_forget.remove(&job);
+            for hash in self.to_forget.remove(&job).into_iter().flatten() {
+                self.hub
+                    .untag(&blob_tag(hash))
+                    .await
+                    .map_err(crate::store_failure)?;
+            }
         }
         Ok(())
     }
@@ -504,8 +519,17 @@ impl Session<'_> {
         let ui = &self.ctx.ui;
         Ok(match ev {
             HostEvent::Accepted {
-                job, task, output, ..
-            } => Step::Accepted { job, task, output },
+                job,
+                task,
+                by,
+                output,
+                ..
+            } => Step::Accepted {
+                job,
+                task,
+                by,
+                output,
+            },
             HostEvent::Event(e) => match e {
                 Event::PeerJoined { peer, caps } => {
                     self.peers.insert(peer);
@@ -549,7 +573,7 @@ impl Session<'_> {
                     ui.note(&format!(
                         "peer {peer} banned after a confirmed mismatch; {redo} tasks redone"
                     ));
-                    Step::Other
+                    Step::Banned(peer)
                 }
                 Event::TaskFailed { job, task, kind } => {
                     ui.emit(
@@ -557,7 +581,7 @@ impl Session<'_> {
                         json!({ "job": job, "task": task, "kind": format!("{kind:?}") }),
                     );
                     ui.note(&format!("training task {task} failed for good ({kind:?})"));
-                    Step::Other
+                    Step::TaskFailed { job, task }
                 }
                 Event::WaitingForChecker {
                     job, waiting, kind, ..
@@ -574,8 +598,8 @@ impl Session<'_> {
                     Step::Other
                 }
                 Event::JobDone { job, .. } => {
-                    if self.to_forget.contains(&job) {
-                        self.forget(job).await?;
+                    if let Some(inputs) = self.to_forget.remove(&job) {
+                        self.forget(job, inputs).await?;
                     }
                     Step::JobDone { job }
                 }
@@ -793,10 +817,11 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
 
     let mut session = Session {
         ctx,
+        hub: hub.clone(),
         handle,
         peers: BTreeSet::new(),
         banned: 0,
-        to_forget: BTreeSet::new(),
+        to_forget: BTreeMap::new(),
     };
     let stop = crate::ctrl_c();
     tokio::pin!(stop);
@@ -813,7 +838,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         }
         while !state.is_done() {
             let report = tokio::select! {
-                r = run_round(&mut session, &mut state, &hub, &base_manifest, min_workers, round_timeout) => r?,
+                r = run_round(&mut session, &mut state, &base_manifest, min_workers, round_timeout) => r?,
                 () = &mut stop => return Err(fail(exit::CANCELLED, format!(
                     "interrupted during round {}; run again to resume from checkpoint {}",
                     state.round() + 1, state.round()))),
@@ -896,7 +921,6 @@ fn print_round(ctx: &Ctx, report: &RoundReport, done: u32, total: u32) {
 async fn run_round(
     session: &mut Session<'_>,
     state: &mut TrainState,
-    hub: &StoreHub,
     base: &Manifest,
     min_workers: u16,
     timeout: Option<Duration>,
@@ -912,7 +936,8 @@ async fn run_round(
             )
         } else {
             let size = input.len() as u64;
-            let hash = hub
+            let hash = session
+                .hub
                 .add_bytes(Bytes::from(input))
                 .await
                 .map_err(crate::store_failure)?;
@@ -934,14 +959,15 @@ async fn run_round(
         .iter()
         .map(|t| (u32::from(t.worker_slot), t))
         .collect();
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    // Whose output each task has: a check may still replace it until the job is done.
+    let mut from: BTreeMap<u32, EndpointId> = BTreeMap::new();
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     let enough = |state: &TrainState| state.received() >= usize::from(min_workers);
     let mut expired = false;
     loop {
-        if expired && enough(state) && seen.len() < tasks.len() {
+        if expired && enough(state) {
             // Close the round: the remaining tasks are marked done so nobody runs them.
-            for t in by_index.keys().filter(|t| !seen.contains(t)) {
+            for t in by_index.keys().filter(|t| !from.contains_key(t)) {
                 session
                     .handle
                     .mark_done(job, *t, Hash([0; 32]))
@@ -966,21 +992,32 @@ async fn run_round(
             Step::Accepted {
                 job: j,
                 task,
+                by,
                 output,
             } if j == job => {
-                if !seen.insert(task) {
-                    continue;
-                }
                 let Some(t) = by_index.get(&task) else {
                     continue;
                 };
+                from.insert(task, by);
+                state.withdraw(t.worker_slot);
                 if let Err(e) = state.ingest(t, &output) {
                     session.ctx.ui.note(&format!(
                         "worker {task}: unusable output ({e}); left out of the round"
                     ));
                 }
-                if seen.len() == tasks.len() {
-                    break;
+            }
+            Step::TaskFailed { job: j, task } if j == job => {
+                from.remove(&task);
+                if let Some(t) = by_index.get(&task) {
+                    state.withdraw(t.worker_slot);
+                }
+            }
+            Step::Banned(peer) => {
+                for (task, t) in &by_index {
+                    if from.get(task) == Some(&peer) {
+                        from.remove(task);
+                        state.withdraw(t.worker_slot);
+                    }
                 }
             }
             Step::JobDone { job: j } if j == job => break,
@@ -1000,13 +1037,7 @@ async fn run_round(
     let report = state
         .finish_round()
         .map_err(|e| fail(exit::ERROR, format!("round {}: {e}", state.round() + 1)))?;
-    session.forget(job).await?;
-    // The store would be full after a few rounds of a large model.
-    for hash in stored {
-        hub.untag(&blob_tag(hash))
-            .await
-            .map_err(crate::store_failure)?;
-    }
+    session.forget(job, stored).await?;
     Ok(report)
 }
 

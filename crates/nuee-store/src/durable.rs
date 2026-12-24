@@ -114,6 +114,9 @@ pub struct Holder {
     /// The copy failed a challenge: a probe listing it again does not take it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// The copy is lost and its member does not list it any more: it may be given another.
+    #[serde(skip)]
+    gone: bool,
 }
 
 /// A blob kept durable.
@@ -1047,7 +1050,7 @@ impl DurabilityManager {
                     .members
                     .iter()
                     .filter(|m| m.present)
-                    .filter(|m| !b.holders.iter().any(|h| h.member == m.id))
+                    .filter(|m| !b.holders.iter().any(|h| h.member == m.id && !h.gone))
                     .filter(|m| !siblings.contains(&m.id))
                     .filter(|m| !m.refusals.iter().any(|(h, _)| *h == hash))
                     .filter_map(|m| {
@@ -1114,6 +1117,7 @@ impl DurabilityManager {
                 }
             }
             for member in placements {
+                b.holders.retain(|h| h.member != member);
                 b.holders.push(Holder {
                     member,
                     state: HolderState::Pending,
@@ -1122,6 +1126,7 @@ impl DurabilityManager {
                     last_challenge_ms: now,
                     busy: true,
                     failed: false,
+                    gone: false,
                 });
             }
 
@@ -1268,6 +1273,7 @@ impl DurabilityManager {
                 let Some(complete) = complete else {
                     return;
                 };
+                let mut gone = Vec::new();
                 for b in &mut self.state.blobs {
                     let hash = b.hash;
                     let mut back = false;
@@ -1280,7 +1286,12 @@ impl DurabilityManager {
                                 h.state = HolderState::Holding;
                                 h.last_seen_ms = now;
                                 h.last_challenge_ms = 0;
+                                h.gone = false;
                                 back = true;
+                            } else if !h.busy && !h.gone && !truncated && !complete.contains(&hash)
+                            {
+                                h.gone = true;
+                                gone.push((hash, retry));
                             }
                         } else {
                             h.last_seen_ms = now;
@@ -1301,6 +1312,9 @@ impl DurabilityManager {
                     if back {
                         b.placed = true;
                     }
+                }
+                if let Some(m) = self.state.members.iter_mut().find(|m| m.id == member) {
+                    m.refusals.extend(gone);
                 }
             }
         }

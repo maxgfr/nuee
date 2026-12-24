@@ -834,6 +834,31 @@ fn confirmed_during_a_probe() -> (DurabilityManager, EndpointId) {
     (m, member)
 }
 
+/// The only member lost its disk: once it says that the copy is gone, it is given another.
+#[test]
+fn a_member_whose_copy_is_gone_gets_it_again() {
+    let (mut m, member) = confirmed_during_a_probe();
+    let gone = Report::Probe {
+        member,
+        complete: Some(Vec::new()),
+        truncated: false,
+    };
+    m.apply(1_060, gone.clone());
+    let mut ordered = None;
+    for now in (1_300..20_000).step_by(100) {
+        let orders = m.plan(now);
+        if replicate_targets(&orders) == vec![member] {
+            ordered = Some(now);
+            break;
+        }
+        if orders.contains(&Order::Probe { member }) {
+            m.apply(now + 10, gone.clone());
+        }
+    }
+    let ordered = ordered.expect("the copy is never replaced");
+    assert!(ordered > 5_000, "asked again without a delay, at {ordered}");
+}
+
 #[test]
 fn a_list_older_than_the_copy_does_not_lose_it() {
     // The member listed its copies while it was still fetching this one.

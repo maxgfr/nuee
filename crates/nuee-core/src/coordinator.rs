@@ -130,6 +130,20 @@ impl Job {
     fn mode(&self) -> VerifyMode {
         self.manifest.verify.mode
     }
+
+    /// Drops the queue entries before the first task that still wants an execution.
+    fn drop_stale_front(&mut self) {
+        let mode = self.mode();
+        while let Some(&task) = self.queue.front() {
+            if let Some(t) = self.tasks.get_mut(task as usize) {
+                if t.want(mode, true) > 0 {
+                    break;
+                }
+                t.queued = t.queued.saturating_sub(1);
+            }
+            self.queue.pop_front();
+        }
+    }
 }
 
 struct Peer {
@@ -1246,12 +1260,13 @@ impl Coordinator {
                 break;
             }
             for &job in &ids {
-                let Some(j) = self.jobs.get(&job) else {
+                let Some(j) = self.jobs.get_mut(&job) else {
                     continue;
                 };
                 if j.no_local {
                     continue;
                 }
+                j.drop_stale_front();
                 // A verify-only coordinator still computes one known answer so canaries can
                 // start, unless that would take the job's only task away from the peers.
                 if precompute

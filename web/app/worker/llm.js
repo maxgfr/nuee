@@ -169,10 +169,13 @@ function tryJson(s) {
   }
 }
 
+/** To three decimals, halves away from zero as `nuee join` does. @param {number} v */
+const milli = (v) => (Math.sign(v) * Math.round(Math.abs(v) * 1000)) / 1000;
+
 /** @param {Array<{ uid: number, logits: number[] }>} rows @returns {Uint8Array} */
 export function encodeOutput(rows) {
   const text = rows
-    .map(({ uid, logits }) => `{"uid":${uid},"tlogits":${JSON.stringify(logits.map((v) => Math.round(v * 1000) / 1000))}}\n`)
+    .map(({ uid, logits }) => `{"uid":${uid},"tlogits":${JSON.stringify(logits.map(milli))}}\n`)
     .join('');
   return new TextEncoder().encode(text);
 }

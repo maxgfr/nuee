@@ -106,3 +106,8 @@ test('size probes are answered from the pins without a download', async () => {
     globalThis.fetch = real;
   }
 });
+
+test('logits are rounded as nuee join rounds them, halves away from zero', () => {
+  const out = new TextDecoder().decode(encodeOutput([{ uid: 0, logits: [-1.0625, -1.06225, 1.0625, -0.0001] }]));
+  assert.equal(out, '{"uid":0,"tlogits":[-1.063,-1.062,1.063,0]}\n');
+});

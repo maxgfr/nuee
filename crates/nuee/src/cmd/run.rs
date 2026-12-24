@@ -1126,6 +1126,10 @@ struct DoneTask {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Resume {
     job_key: String,
+    /// How many of the hashes in `job_key` are those of assets: it does not say where the assets
+    /// end and the inputs begin. Absent from the file of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assets: Option<usize>,
     tasks: BTreeMap<u32, DoneTask>,
     /// Kept outputs this run has not accepted yet: its policy asks for more than they had.
     #[serde(skip)]
@@ -1150,6 +1154,15 @@ impl Resume {
             job_key: key.to_owned(),
             ..Self::default()
         }
+    }
+
+    /// Starts anew when the outputs are those of a job with another number of assets.
+    fn with_assets(mut self, assets: usize) -> Self {
+        if self.assets.is_some_and(|had| had != assets) {
+            self = Self::new(&self.job_key);
+        }
+        self.assets = Some(assets);
+        self
     }
 
     /// Sets aside the outputs that `wanted` does not take as they are.
@@ -1804,7 +1817,8 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
         Resume::new(&key)
     } else {
         load_resume(&out, &key)
-    };
+    }
+    .with_assets(prepared.assets.len());
     let total = prepared.inputs.len();
     let mut local_slots = args.local_slots.unwrap_or_else(crate::default_slots);
     let mut gpu = None;
@@ -2542,6 +2556,41 @@ mod tests {
         assert_eq!(resume.done().map(|(t, _)| *t).collect::<Vec<_>>(), [0]);
         resume.hold_back(policy(VerifyMode::Full, 1000));
         assert_eq!(resume.done().count(), 0, "a larger recomputed share");
+    }
+
+    /// The same files, one of them an asset now and no longer an input, are another job.
+    #[test]
+    fn an_input_that_becomes_an_asset_makes_another_job() {
+        let dir = tempfile::tempdir().expect("dir");
+        let job = |assets: &[&[u8]], inputs: &[&[u8]]| Prepared {
+            name: "echo".into(),
+            preset: Preset::Plain,
+            module: Vec::new(),
+            info: ModuleInfo {
+                hash: Hash::of(b"module"),
+                size: 0,
+                min_memory: 0,
+                max_memory: 0,
+            },
+            assets: assets.iter().map(|a| ("a".into(), a.to_vec())).collect(),
+            inputs: inputs.iter().map(|i| i.to_vec()).collect(),
+            verify: VerifyPolicy::default(),
+            deadline_ms: None,
+            max_memory: None,
+            out: None,
+        };
+        let load = |p: &Prepared| load_resume(dir.path(), &job_key(p)).with_assets(p.assets.len());
+        let first = job(&[], &[b"A", b"B"]);
+        std::fs::write(task_file(dir.path(), 0), b"A").expect("output");
+        let old = json!({ "job_key": job_key(&first), "tasks": {
+            "0": { "blake3": Hash::of(b"A").to_string(), "by": peer(1) },
+        }});
+        std::fs::write(dir.path().join(RESUME_FILE), old.to_string()).expect("resume file");
+        let resume = load(&first);
+        assert_eq!(resume.tasks.len(), 1, "an older file is still read");
+        save_resume(dir.path(), &resume).expect("save");
+        assert_eq!(load(&first).tasks.len(), 1);
+        assert!(load(&job(&[b"A"], &[b"B"])).tasks.is_empty());
     }
 
     #[test]

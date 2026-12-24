@@ -1173,8 +1173,14 @@ impl Resume {
     fn accepted(&mut self, task: u32, by: &str) -> bool {
         self.pending.remove(&task);
         match self.tasks.get_mut(&task) {
-            Some(d) if d.by != by || d.disputed => {
+            Some(d) if d.by != by => {
+                // The bytes on the disk are still those of the other execution: kept as this
+                // one's, they would be taken for confirmed if the run stopped here.
                 d.by = by.to_owned();
+                d.disputed = true;
+                true
+            }
+            Some(d) if d.disputed => {
                 d.disputed = false;
                 true
             }
@@ -2560,6 +2566,32 @@ mod tests {
         save_resume(dir.path(), &resume).expect("save");
         let resume = load_resume(dir.path(), "k");
         assert_eq!(resume.tasks.keys().copied().collect::<Vec<_>>(), [0]);
+    }
+
+    /// The coordinator says who gave a task before its bytes come. Stopped in between, the file
+    /// must not name this machine as the author of what another one had answered.
+    #[test]
+    fn an_answer_that_was_replaced_is_not_kept_under_the_new_name() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(task_file(dir.path(), 0), b"wrong").expect("output");
+        let mut resume = Resume::new("k");
+        let done = |bytes: &[u8], by: String| DoneTask {
+            blake3: Hash::of(bytes).to_string(),
+            by,
+            checked: None,
+            disputed: false,
+        };
+        resume.tasks.insert(0, done(b"wrong", peer(1)));
+        assert!(resume.accepted(0, &peer(2)));
+        save_resume(dir.path(), &resume).expect("save");
+        assert!(load_resume(dir.path(), "k").tasks.is_empty());
+
+        // Its bytes come: they are kept.
+        std::fs::write(task_file(dir.path(), 0), b"right").expect("output");
+        resume.tasks.insert(0, done(b"right", peer(2)));
+        assert!(!resume.accepted(0, &peer(2)));
+        save_resume(dir.path(), &resume).expect("save");
+        assert_eq!(load_resume(dir.path(), "k").tasks.len(), 1);
     }
 
     /// The `done` event lists every peer with its own counters.

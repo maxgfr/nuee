@@ -518,8 +518,13 @@ impl StoreHub {
     /// Stores `bytes` under a persistent tag.
     pub async fn add_bytes(&self, bytes: Bytes) -> Result<Hash, StoreError> {
         let hash = Hash::of(&bytes);
+        self.add_bytes_as(bytes, hash, &blob_tag(hash)).await
+    }
+
+    /// Like [`StoreHub::add_bytes`], but keeps the blob under the tag `tag`.
+    async fn add_bytes_as(&self, bytes: Bytes, hash: Hash, tag: &str) -> Result<Hash, StoreError> {
         if let Some(size) = self.complete_size(hash).await? {
-            self.tag(&blob_tag(hash), hash).await?;
+            self.tag(tag, hash).await?;
             self.hold(hash, size);
             return Ok(hash);
         }
@@ -528,7 +533,7 @@ impl StoreHub {
         let stored = self
             .store()
             .add_bytes(bytes)
-            .with_named_tag(blob_tag(hash))
+            .with_named_tag(tag)
             .await
             .map_err(|e| StoreError::Store(e.to_string()))?;
         if from_iroh(&stored.hash) != hash {
@@ -890,7 +895,24 @@ impl BlobHub for StoreHub {
     }
 }
 
-/// The [`BlobHub`] of a coordinator whose store is small (a page-hosted swarm): a peer's
+/// Fetches a blob the caller only reads once: no copy of it is kept in the store, unless it was
+/// already there under another tag.
+async fn fetch_once(
+    hub: &StoreHub,
+    from: EndpointAddr,
+    hash: Hash,
+    size: u64,
+) -> Result<Bytes, BlobError> {
+    let tag = format!("nuee/fetched/{hash}");
+    hub.fetch_to_store_as(from, hash, size, &tag, &mut |_, _| {})
+        .await
+        .map_err(|e| blob_error(hash, e))?;
+    let bytes = hub.read(hash).await.map_err(|e| blob_error(hash, e));
+    hub.untag(&tag).await.map_err(|e| blob_error(hash, e))?;
+    bytes
+}
+
+/// The [`BlobHub`] of a coordinator whose store is in memory: a peer's
 /// blob output is refused before any byte is fetched when its declared size is above
 /// `max_output` (what a worker may produce, `LocalLimits::max_output`), and no copy of a
 /// fetched output is kept in the store (the coordinator holds the bytes it returns).
@@ -921,25 +943,85 @@ impl BlobHub for OutputCappedHub {
                     max: self.max_output,
                 });
             }
-            let ours = self
-                .hub
-                .complete_size(hash)
-                .await
-                .map_err(|e| blob_error(hash, e))?
-                .is_some();
-            let bytes = BlobHub::fetch(&self.hub, from, hash, size).await?;
-            if !ours {
-                self.hub
-                    .untag(&blob_tag(hash))
-                    .await
-                    .map_err(|e| blob_error(hash, e))?;
-            }
-            Ok(bytes)
+            fetch_once(&self.hub, from, hash, size).await
         })
     }
 
     fn publish(&self, bytes: Bytes) -> BoxFut<'_, Result<Hash, BlobError>> {
         self.hub.publish(bytes)
+    }
+
+    fn local(&self, hash: Hash, size: u64) -> BoxFut<'_, Result<Bytes, BlobError>> {
+        self.hub.local(hash, size)
+    }
+
+    fn admit(&self, peer: EndpointId) {
+        self.hub.admit(peer);
+    }
+
+    fn revoke(&self, peer: EndpointId) {
+        BlobHub::revoke(&self.hub, peer);
+    }
+}
+
+/// The [`BlobHub`] of a worker: the inputs it fetches are not kept in the store (the driver
+/// holds the bytes, and caches what several tasks share), and of the outputs it publishes for
+/// the coordinator only the last ones are, `keep` bytes in all.
+#[derive(Debug, Clone)]
+pub struct WorkerHub {
+    hub: StoreHub,
+    keep: u64,
+    published: Arc<tokio::sync::Mutex<std::collections::VecDeque<(Hash, u64)>>>,
+}
+
+impl WorkerHub {
+    /// Wraps `hub`; the oldest outputs leave it when they exceed `keep` bytes together.
+    pub fn new(hub: StoreHub, keep: u64) -> WorkerHub {
+        WorkerHub {
+            hub,
+            keep,
+            published: Arc::default(),
+        }
+    }
+
+    fn output_tag(hash: Hash) -> String {
+        format!("nuee/output/{hash}")
+    }
+}
+
+impl BlobHub for WorkerHub {
+    fn fetch(
+        &self,
+        from: EndpointAddr,
+        hash: Hash,
+        size: u64,
+    ) -> BoxFut<'_, Result<Bytes, BlobError>> {
+        Box::pin(fetch_once(&self.hub, from, hash, size))
+    }
+
+    fn publish(&self, bytes: Bytes) -> BoxFut<'_, Result<Hash, BlobError>> {
+        Box::pin(async move {
+            let hash = Hash::of(&bytes);
+            let size = bytes.len() as u64;
+            let mut published = self.published.lock().await;
+            published.retain(|(h, _)| *h != hash);
+            let mut used: u64 = published.iter().map(|(_, s)| *s).sum();
+            while used.saturating_add(size) > self.keep
+                && let Some((old, s)) = published.pop_front()
+            {
+                used = used.saturating_sub(s);
+                self.hub
+                    .untag(&WorkerHub::output_tag(old))
+                    .await
+                    .map_err(|e| blob_error(old, e))?;
+            }
+            self.hub
+                .add_bytes_as(bytes, hash, &WorkerHub::output_tag(hash))
+                .await
+                .map_err(|e| blob_error(hash, e))?;
+            published.push_back((hash, size));
+            Ok(hash)
+        })
     }
 
     fn local(&self, hash: Hash, size: u64) -> BoxFut<'_, Result<Bytes, BlobError>> {

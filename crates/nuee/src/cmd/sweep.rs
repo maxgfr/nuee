@@ -16,7 +16,7 @@ use nuee_proto::{
     ALPN_JOB, BoundedBytes, BoundedString, BoundedVec, ByeReason, Comparator, EndpointId, ExecSpec,
     JobKind, JobLink, JobToml, Link, Manifest, PROTO_VERSION, Payload, TaskKind, VerifyPolicy,
 };
-use nuee_store::{HubConfig, StoreHub};
+use nuee_store::{HubConfig, MEM_STORE_CAP, OutputCappedHub, StoreHub};
 use serde_json::json;
 
 use super::run::{self, jobfile};
@@ -282,7 +282,8 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             ..DriverConfig::default()
         },
         Arc::new(exec),
-        Arc::new(hub.clone()),
+        // The outputs of a job may be larger, together, than this store.
+        Arc::new(OutputCappedHub::new(hub.clone(), MEM_STORE_CAP)),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let router = net

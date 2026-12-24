@@ -1373,7 +1373,10 @@ async fn join(
     let cfg = WorkerConfig { caps, limits };
     // The page shows the wait for approval while it lasts, not once it is over.
     let pending = || sink.event("pending", Obj::new());
-    let blobs = Arc::new(node.hub.clone());
+    let blobs = Arc::new(nuee_store::WorkerHub::new(
+        node.hub.clone(),
+        nuee_store::MEM_STORE_CAP / 2,
+    ));
     let mut handle = nuee_net::join_with(&node.net, &job_link, cfg, exec, blobs, pending)
         .await
         .map_err(|e| match e {

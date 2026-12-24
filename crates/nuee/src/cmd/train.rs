@@ -18,7 +18,7 @@ use nuee_proto::{
     EndpointId, EnvVar, ExecSpec, Hash, JobKind, JobLink, JobToml, Link, Manifest, PROTO_VERSION,
     Payload, TaskKind, TrainSpec, TrainerKind, VerifyMode, VerifyPolicy,
 };
-use nuee_store::{HubConfig, StoreHub};
+use nuee_store::{HubConfig, MEM_STORE_CAP, OutputCappedHub, StoreHub, blob_tag};
 use nuee_train::{Params, Reject, RoundReport, TrainState, TrainTask};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -747,7 +747,8 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             ..DriverConfig::default()
         },
         Arc::new(WasmExec::new(None)?),
-        Arc::new(hub.clone()),
+        // The outputs of a job may be larger, together, than this store.
+        Arc::new(OutputCappedHub::new(hub.clone(), MEM_STORE_CAP)),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let router = net
@@ -887,6 +888,7 @@ async fn run_round(
 ) -> anyhow::Result<RoundReport> {
     let tasks: Vec<TrainTask> = state.round_tasks(state.round());
     let mut inputs = Vec::with_capacity(tasks.len());
+    let mut stored = Vec::new();
     for task in &tasks {
         let input = state.task_input(task);
         let payload = if input.len() <= MAX_INLINE_INPUT {
@@ -899,6 +901,7 @@ async fn run_round(
                 .add_bytes(Bytes::from(input))
                 .await
                 .map_err(crate::store_failure)?;
+            stored.push(hash);
             Payload::Blob { hash, size }
         };
         inputs.push(payload);
@@ -983,6 +986,12 @@ async fn run_round(
         .finish_round()
         .map_err(|e| fail(exit::ERROR, format!("round {}: {e}", state.round() + 1)))?;
     session.forget(job).await?;
+    // The store would be full after a few rounds of a large model.
+    for hash in stored {
+        hub.untag(&blob_tag(hash))
+            .await
+            .map_err(crate::store_failure)?;
+    }
     Ok(report)
 }
 

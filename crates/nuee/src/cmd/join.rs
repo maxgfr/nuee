@@ -9,7 +9,7 @@ use nuee_net::{JoinError, NetError, WorkerHostEvent, join_with};
 use nuee_proto::{
     BoundedString, BoundedVec, ByeReason, Caps, Link, LocalLimits, Manifest, TaskKind,
 };
-use nuee_store::{HubConfig, StoreHub};
+use nuee_store::{HubConfig, MEM_STORE_CAP, StoreHub, WorkerHub};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -412,6 +412,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             (hub, router)
         }
     };
+    let blobs = Arc::new(WorkerHub::new(hub.clone(), MEM_STORE_CAP / 2));
     let relay = Ctx::relay_string(&net);
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let pinned = pinned(&args)?;
@@ -475,7 +476,7 @@ pub async fn run(args: Args, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             ctx.ui
                 .note("waiting for the coordinator to approve this peer");
         };
-        let joined = join_with(&net, &link, cfg, exec, Arc::new(hub.clone()), pending).await;
+        let joined = join_with(&net, &link, cfg, exec, blobs.clone(), pending).await;
         let mut handle = match joined {
             Ok(h) => h,
             Err(e) => {

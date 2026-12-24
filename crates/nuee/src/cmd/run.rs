@@ -20,7 +20,7 @@ use nuee_proto::{
     FailKind, Hash, JobKind, JobLink, JobToml, Lease, Link, LocalLimits, Manifest, ModuleInfo,
     PROTO_VERSION, Payload, TaskKind, VerifyMode, VerifyPolicy,
 };
-use nuee_store::{HubConfig, StoreHub};
+use nuee_store::{HubConfig, MEM_STORE_CAP, OutputCappedHub, StoreHub};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -1994,7 +1994,8 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
             ..DriverConfig::default()
         },
         exec,
-        Arc::new(hub.clone()),
+        // The outputs of a job may be larger, together, than this store.
+        Arc::new(OutputCappedHub::new(hub.clone(), MEM_STORE_CAP)),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     // Keeps replicas of shared files on the store members of this swarm (`share --on`).

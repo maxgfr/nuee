@@ -15,7 +15,7 @@ use nuee_store::durable::{
     request_replicas,
 };
 use nuee_store::{
-    HubConfig, OutputCappedHub, Registry, StoreError, StoreHub, blob_tag, share_bytes,
+    HubConfig, OutputCappedHub, Registry, StoreError, StoreHub, WorkerHub, blob_tag, share_bytes,
 };
 use tokio::time::timeout;
 
@@ -125,6 +125,59 @@ async fn oversized_outputs_are_refused_before_fetching_and_none_is_kept() {
     let bytes = outputs.fetch(addr, hashes[0], 600).await.expect("fetch");
     assert_eq!(bytes.len(), 600);
     assert_eq!(hub.mem_used(), Some(0));
+    router.shutdown().await.expect("shutdown");
+}
+
+/// Two peers give the same output in full mode: the second copy is not kept either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_output_fetched_twice_is_not_kept() {
+    let reader = bind(75).await;
+    let (p, router, hashes) = provider(76, &reader, &[vec![6u8; 600]]).await;
+    let hub = StoreHub::memory(&reader, capped(1200));
+    let outputs = OutputCappedHub::new(hub.clone(), 1000);
+    let addr = reader.peer_addr(p.id()).expect("provider address");
+    for _ in 0..2 {
+        let bytes = outputs
+            .fetch(addr.clone(), hashes[0], 600)
+            .await
+            .expect("fetch");
+        assert_eq!(bytes.len(), 600);
+        assert_eq!(hub.mem_used(), Some(0));
+    }
+    // A blob the coordinator shares itself stays.
+    hub.add_bytes(Bytes::from(vec![6u8; 600]))
+        .await
+        .expect("add");
+    outputs.fetch(addr, hashes[0], 600).await.expect("fetch");
+    assert_eq!(hub.mem_used(), Some(600));
+    router.shutdown().await.expect("shutdown");
+}
+
+/// A worker goes on when the inputs and the outputs of its tasks are, together, larger than its
+/// store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_makes_room_for_the_next_tasks() {
+    let reader = bind(77).await;
+    let inputs: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i; 400]).collect();
+    let (p, router, hashes) = provider(78, &reader, &inputs).await;
+    let hub = StoreHub::memory(&reader, capped(1000));
+    let worker = WorkerHub::new(hub.clone(), 500);
+    let addr = reader.peer_addr(p.id()).expect("provider address");
+    let mut last = None;
+    for (i, h) in hashes.iter().enumerate() {
+        let bytes = worker.fetch(addr.clone(), *h, 400).await.expect("input");
+        assert_eq!(bytes.as_ref(), inputs[i]);
+        let out = Bytes::from(vec![100 + i as u8; 300]);
+        last = Some(worker.publish(out).await.expect("output"));
+    }
+    // The coordinator can still fetch the output just announced.
+    let last = last.expect("five tasks");
+    assert!(
+        hub.has_tag(&format!("nuee/output/{last}"))
+            .await
+            .expect("tag")
+    );
+    assert_eq!(hub.mem_used(), Some(300));
     router.shutdown().await.expect("shutdown");
 }
 

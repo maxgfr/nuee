@@ -23,7 +23,7 @@ pub use crypt::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use crypt::{Packed, pack, unpack};
-pub use gate::{CONNECT_TIMEOUT, Gate, HubConfig, OutputCappedHub, StoreHub, blob_tag};
+pub use gate::{CONNECT_TIMEOUT, Gate, HubConfig, OutputCappedHub, StoreHub, WorkerHub, blob_tag};
 pub use lane::{LaneClient, LaneSignal};
 pub use pin::{PinEntry, PinProvider, Registry, pin_tag, serve_pins, with_provider};
 #[cfg(not(target_family = "wasm"))]

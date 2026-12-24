@@ -37,7 +37,7 @@ A machine only runs a command written exactly as one it allows. On Linux, `group
 Or from a workflow, with the Action in this repository:
 
 ```yaml
-- uses: maxgfr/nuee@v0.11.0
+- uses: maxgfr/nuee@v0.12.0
   with:
     group: ${{ secrets.NUEE_GROUP }}
     key: ${{ secrets.NUEE_KEY }}

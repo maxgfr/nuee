@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "nuee-proto",
  "rand 0.9.5",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-gpu"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "nuee-core",
  "nuee-proto",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-net"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "bytes",
  "futures-lite",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-proto"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "data-encoding",
  "getrandom 0.4.3",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "nuee-train"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "nuee-proto",
  "pqbox",

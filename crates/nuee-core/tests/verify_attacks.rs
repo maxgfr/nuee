@@ -423,3 +423,36 @@ fn a_silent_peer_does_not_keep_the_coordinator_from_checking() {
     let out = c.local_done(late + 2, run.lease, Outcome::Ok(truth(&bytes(&run.input))));
     assert!(job_done(&out));
 }
+
+/// A sampled check that the coordinator could not carry out is still due: another peer gives it.
+#[test]
+fn a_check_the_coordinator_could_not_run_goes_to_another_peer() {
+    for kind in [FailKind::Timeout, FailKind::Unsupported] {
+        let mut c = coordinator(0, 1);
+        submit(&mut c, VerifyMode::Sample, 1000, 0, 1);
+        let a = key(1).public();
+        c.admitted(0, a, caps(), key(1).verify_key());
+        let got = leases(&c.handle(1, a, Msg::Want { slots: 2 }), a);
+        let l = got.first().expect("a lease");
+        let answer = truth(&bytes(&l.input));
+        let mut out = c.handle(2, a, result(1, l.lease, answer.clone()));
+        out.extend(c.local_slots(3, 1));
+        let runs = local_runs(&out);
+        let run = runs.first().expect("the sampled check");
+        let out = c.local_done(4, run.lease, Outcome::Fail(kind, String::new()));
+        assert!(!job_done(&out), "{kind:?}: settled unchecked");
+        assert!(
+            out.iter()
+                .any(|x| matches!(x, Action::Event(Event::WaitingForChecker { .. }))),
+            "{kind:?}: nobody is told"
+        );
+        assert!(local_runs(&c.local_slots(5, 1)).is_empty(), "{kind:?}");
+        let b = key(2).public();
+        c.admitted(6, b, caps(), key(2).verify_key());
+        let got = leases(&c.handle(7, b, Msg::Want { slots: 1 }), b);
+        let l = got.first().expect("the check goes to a peer");
+        let out = c.handle(8, b, result(2, l.lease, answer));
+        assert!(job_done(&out), "{kind:?}");
+        assert!(banned(&out).is_empty());
+    }
+}

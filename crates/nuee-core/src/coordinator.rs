@@ -115,6 +115,8 @@ struct Job {
     finished: bool,
     /// The coordinator answered `Unsupported` for this job's kind: only peers check it.
     no_local: bool,
+    /// The coordinator failed to check a task: another peer may have to.
+    local_failed: bool,
     /// Peers able to run the kind when `WaitingForChecker` was last emitted.
     waiting_signal: Option<Vec<EndpointId>>,
     /// Peers that answered `Unsupported` for this job, or fail it far more often than they
@@ -259,7 +261,7 @@ impl Coordinator {
             let Some(j) = self.jobs.get(&job) else {
                 continue;
             };
-            if j.finished || can_local {
+            if j.finished || (can_local && !j.local_failed) {
                 continue;
             }
             let able: Vec<EndpointId> = self
@@ -273,7 +275,7 @@ impl Coordinator {
             let mut waiting = 0u32;
             for (i, t) in j.tasks.iter().enumerate() {
                 let tried = !t.runners.is_empty() || !t.results.is_empty() || !j.refused.is_empty();
-                if !tried || t.want(mode, false) == 0 {
+                if !tried || (can_local && !t.local_gave_up) || t.want(mode, false) == 0 {
                     continue;
                 }
                 let free = able.iter().any(|p| {
@@ -341,6 +343,7 @@ impl Coordinator {
             return;
         }
         j.no_local = true;
+        let cmp = j.cmp.clone();
         let pending: Vec<u32> = j
             .tasks
             .iter()
@@ -351,7 +354,7 @@ impl Coordinator {
         for task in pending {
             if let Some(t) = self.task_mut(job, task) {
                 let before = t.snapshot();
-                t.local_failed();
+                t.local_failed(&cmp);
                 self.after_change(job, task, before);
             }
         }
@@ -424,6 +427,7 @@ impl Coordinator {
             started: now,
             finished: false,
             no_local: false,
+            local_failed: false,
             waiting_signal: None,
             refused: BTreeSet::new(),
             outcomes: BTreeMap::new(),
@@ -701,9 +705,15 @@ impl Coordinator {
                     self.give_up_local(rec.job);
                 }
                 if rec.purpose == Purpose::LocalVerify {
-                    if let Some(t) = self.task_mut(rec.job, rec.task) {
+                    let cmp = self.jobs.get_mut(&rec.job).map(|j| {
+                        j.local_failed = true;
+                        j.cmp.clone()
+                    });
+                    if let Some(cmp) = cmp
+                        && let Some(t) = self.task_mut(rec.job, rec.task)
+                    {
                         let before = t.snapshot();
-                        t.local_failed();
+                        t.local_failed(&cmp);
                         let last = t.last_chance && t.accepted.is_none() && !t.failed;
                         if last {
                             self.give_up(rec.job, rec.task, kind);
@@ -1255,7 +1265,10 @@ impl Coordinator {
                 let mode = j.mode();
                 let found = j.queue.iter().copied().find(|&task| {
                     j.tasks.get(task as usize).is_some_and(|t| {
-                        t.want(mode, true) > 0 && t.in_flight == 0 && t.results.is_empty()
+                        t.want(mode, true) > 0
+                            && t.in_flight == 0
+                            && t.results.is_empty()
+                            && !(t.local_gave_up && t.accepted.is_some())
                     })
                 });
                 if let Some(task) = found {

@@ -97,6 +97,9 @@ pub(crate) struct TaskState {
     pub local_running: bool,
     /// A sampled verification is outstanding.
     pub verifying: bool,
+    /// The coordinator could not recompute this task: another peer gives the check that is
+    /// still due.
+    pub local_gave_up: bool,
     /// Needs two agreeing executions whatever the mode (after an unarbitrated mismatch).
     pub require_two: bool,
     /// Distinct peers (or the coordinator) that failed this task.
@@ -144,7 +147,7 @@ impl TaskState {
         if self.two(mode) {
             return 2u32.saturating_sub(have);
         }
-        if self.accepted.is_none() || (self.verifying && !can_local) {
+        if self.accepted.is_none() || (self.verifying && (!can_local || self.local_gave_up)) {
             return 1u32.saturating_sub(have);
         }
         0
@@ -358,11 +361,24 @@ impl TaskState {
         self.verifying = false;
     }
 
-    /// The coordinator could not recompute the task.
-    pub(crate) fn local_failed(&mut self) {
+    /// The coordinator could not recompute the task: what it was to check waits for a peer,
+    /// unless two of them agree already.
+    pub(crate) fn local_failed(&mut self, cmp: &Cmp) {
         self.local_pending = false;
+        self.local_gave_up = true;
         if self.results.is_empty() {
+            self.verifying &= self.accepted.is_some();
+            return;
+        }
+        let agreed = self
+            .accepted
+            .as_ref()
+            .is_some_and(|a| self.results.iter().any(|e| e.by != a.by && cmp.same(a, e)));
+        if agreed && !self.verified {
+            self.results.clear();
+            self.verified = true;
             self.verifying = false;
+            self.require_two = false;
         } else {
             self.discard();
         }

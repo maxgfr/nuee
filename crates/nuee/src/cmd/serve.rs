@@ -1199,15 +1199,20 @@ impl Anchor {
                 .filter(|s| same_slot(s))
                 .map(|s| s.id.clone())
                 .collect();
-            book.sites.retain(|s| !same_slot(s));
-            book.sites.push(SiteRecord {
+            let mut sites = book.sites.clone();
+            sites.retain(|s| !same_slot(s));
+            sites.push(SiteRecord {
                 id: id.clone(),
                 link: req.link.clone(),
                 name: req.name.clone(),
             });
-            if let Err(e) = self.save_list("sites.json", &book.sites) {
+            if let Err(e) = self.save_list("sites.json", &sites) {
+                if !book.sites.iter().any(|s| s.id == id) {
+                    self.forget_site(&id).await;
+                }
                 return err(500, format!("{e:#}"));
             }
+            book.sites = sites;
             for old in replaced {
                 if !book.sites.iter().any(|s| s.id == old) {
                     self.forget_site(&old).await;
@@ -1230,11 +1235,12 @@ impl Anchor {
         if gone.is_empty() {
             return err(404, "no such site");
         }
-        book.sites
-            .retain(|s| !(s.id == key || s.name.as_deref() == Some(key)));
-        if let Err(e) = self.save_list("sites.json", &book.sites) {
+        let mut sites = book.sites.clone();
+        sites.retain(|s| !(s.id == key || s.name.as_deref() == Some(key)));
+        if let Err(e) = self.save_list("sites.json", &sites) {
             return err(500, format!("{e:#}"));
         }
+        book.sites = sites;
         for id in gone {
             if !book.sites.iter().any(|s| s.id == id) {
                 self.forget_site(&id).await;
@@ -1372,14 +1378,19 @@ impl Anchor {
         };
         let mut book = self.book.lock().await;
         // A name points to one file: the version it replaces goes away.
-        let (replaced, kept) = std::mem::take(&mut book.drive)
-            .into_iter()
+        let (replaced, mut drive) = book
+            .drive
+            .iter()
+            .cloned()
             .partition::<Vec<_>, _>(|f| f.name == file.name);
-        book.drive = kept;
-        book.drive.push(file.clone());
-        if let Err(e) = self.save_list("drive.json", &book.drive) {
+        drive.push(file.clone());
+        if let Err(e) = self.save_list("drive.json", &drive) {
+            if !book.drive.iter().any(|f| f.id == file.id) {
+                self.drop_copy(&file.id).await;
+            }
             return err(500, format!("{e:#}"));
         }
+        book.drive = drive;
         for old in replaced {
             if !book.drive.iter().any(|f| f.id == old.id) {
                 self.drop_copy(&old.id).await;
@@ -1426,10 +1437,12 @@ impl Anchor {
         else {
             return err(404, "no such file");
         };
-        book.drive.retain(|f| f.id != file.id);
-        if let Err(e) = self.save_list("drive.json", &book.drive) {
+        let mut drive = book.drive.clone();
+        drive.retain(|f| f.id != file.id);
+        if let Err(e) = self.save_list("drive.json", &drive) {
             return err(500, format!("{e:#}"));
         }
+        book.drive = drive;
         self.drop_copy(&file.id).await;
         (200, json!({ "removed": file.id }))
     }

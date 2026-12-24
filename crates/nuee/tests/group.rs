@@ -618,6 +618,68 @@ fn an_empty_archive_never_replaces_what_the_group_keeps() {
     assert_eq!(back, "the only copy");
 }
 
+/// The answer of a command is what happened: when the list of files or sites cannot be written,
+/// the group still has what it had.
+#[test]
+fn what_cannot_be_recorded_changes_nothing() {
+    let relay_node = Node::new();
+    let (_relay, relay) = start_relay(&relay_node);
+    let a = Node::new();
+    let run = |args: &[&str]| {
+        let mut cmd = a.with_relay(&relay);
+        cmd.args(args);
+        finish(cmd)
+    };
+    let link = new_group(&a, &relay);
+    let mut cmd = a.with_relay(&relay);
+    cmd.args(["group", "up", &link, "--slots", "1"]);
+    let up = Guard::spawn(cmd);
+    up.event("anchor");
+
+    let path = |name: &str| a.path().join(name).to_str().expect("path").to_owned();
+    let site = a.path().join("site");
+    std::fs::create_dir(&site).expect("folder");
+    let write = |text: &str| {
+        std::fs::write(path("data.txt"), text).expect("file");
+        std::fs::write(site.join("index.html"), text).expect("page");
+    };
+    let publish = || {
+        let site = path("site");
+        run(&["site", "publish", &site, "--on", &link, "--name", "blog"])
+    };
+    let put = || run(&["group", "put", &link, &path("data.txt"), "--name", "backup"]);
+    let ids = || {
+        let (_, out) = run(&["group", "status", &link]);
+        let group = named(&out, "group");
+        let (_, out) = run(&["group", "ls", &link]);
+        let files = named(&out, "drive")["files"].clone();
+        (group["sites"].clone(), files)
+    };
+    write("first");
+    let (status, out) = put();
+    assert!(status.success(), "put failed: {out:?}");
+    let (status, out) = publish();
+    assert!(status.success(), "publish failed: {out:?}");
+    let before = ids();
+
+    // Neither list can be written from here on.
+    let groups = std::fs::read_dir(a.path().join("data/groups")).expect("groups");
+    let group = groups.flatten().next().expect("one group").path();
+    for list in ["drive.tmp", "sites.tmp"] {
+        std::fs::create_dir(group.join("anchor").join(list)).expect("folder");
+    }
+    write("second");
+    assert!(!put().0.success());
+    assert!(!publish().0.success());
+    assert!(!run(&["group", "rm", &link, "backup"]).0.success());
+    assert_eq!(ids(), before);
+
+    let (status, out) = run(&["group", "get", &link, "backup", "-o", &path("back")]);
+    assert!(status.success(), "get failed: {out:?}");
+    let back = std::fs::read_to_string(a.path().join("back/data.txt")).expect("the file");
+    assert_eq!(back, "first");
+}
+
 /// A CI key builds on the group's machines, without being able to do anything else.
 #[test]
 fn a_ci_key_builds_and_brings_the_output_back() {

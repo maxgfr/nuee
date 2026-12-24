@@ -1611,6 +1611,26 @@ fn merge_outputs(
     Ok(Some(path))
 }
 
+/// Fails when a file is no longer the output this run wrote there: what is made from the files
+/// would mix two runs.
+fn check_outputs(out: &Path, resume: &Resume) -> anyhow::Result<()> {
+    for (task, done) in &resume.tasks {
+        let path = task_file(out, *task);
+        let same =
+            std::fs::read(&path).is_ok_and(|bytes| Hash::of(&bytes).to_string() == done.blake3);
+        if !same {
+            return Err(fail(
+                exit::ERROR,
+                format!(
+                    "{} changed during the run: is another run using the same --out?",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Outputs of an earlier run of the same job that are still intact on disk.
 fn load_resume(out: &Path, key: &str) -> Resume {
     let path = out.join(RESUME_FILE);
@@ -2295,6 +2315,9 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
         ));
     }
     let mut extra = serde_json::Map::new();
+    if !matches!(prepared.preset, Preset::Plain) {
+        check_outputs(&out, &resume)?;
+    }
     match prepared.preset {
         Preset::Mandelbrot | Preset::MandelbrotGpu => {
             let elem = if matches!(prepared.preset, Preset::MandelbrotGpu) {
@@ -2603,6 +2626,29 @@ mod tests {
         save_resume(dir.path(), &resume).expect("save");
         assert_eq!(load(&first).tasks.len(), 1);
         assert!(load(&job(&[b"A"], &[b"B"])).tasks.is_empty());
+    }
+
+    #[test]
+    fn the_output_of_another_run_is_not_merged() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut resume = Resume::new("job");
+        for (task, output) in [(0, b"A0"), (1, b"A1")] {
+            write_atomic(&task_file(dir.path(), task), output).expect("write");
+            resume.tasks.insert(
+                task,
+                DoneTask {
+                    blake3: Hash::of(output).to_string(),
+                    by: "peer".into(),
+                    checked: None,
+                    disputed: false,
+                },
+            );
+        }
+        check_outputs(dir.path(), &resume).expect("its own outputs");
+        // Another run with the same --out.
+        write_atomic(&task_file(dir.path(), 0), b"B0").expect("write");
+        let err = check_outputs(dir.path(), &resume).expect_err("two runs mixed");
+        assert!(err.to_string().contains("task-0.bin"), "{err}");
     }
 
     #[test]

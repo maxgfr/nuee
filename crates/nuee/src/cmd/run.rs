@@ -1660,6 +1660,43 @@ fn save_resume(out: &Path, resume: &Resume) -> anyhow::Result<()> {
     write_atomic(&out.join(RESUME_FILE), &serde_json::to_vec_pretty(resume)?)
 }
 
+/// How long an output already on the disk may wait to be named in the resume file: writing the
+/// whole file for every task of a long job costs more than the tasks. A run killed in between
+/// does these tasks again.
+const RESUME_EVERY: Duration = Duration::from_secs(1);
+
+/// When the resume file is next written.
+struct ResumeWriter {
+    last: Instant,
+    waiting: bool,
+}
+
+impl ResumeWriter {
+    fn new() -> ResumeWriter {
+        ResumeWriter {
+            last: Instant::now(),
+            waiting: false,
+        }
+    }
+
+    /// Something that is only lost time if this run is killed now.
+    fn soon(&mut self) {
+        self.waiting = true;
+    }
+
+    /// When to write what waits.
+    fn due(&self) -> Option<Instant> {
+        self.waiting.then(|| self.last + RESUME_EVERY)
+    }
+
+    fn save(&mut self, out: &Path, resume: &Resume) -> anyhow::Result<()> {
+        save_resume(out, resume)?;
+        self.last = Instant::now();
+        self.waiting = false;
+        Ok(())
+    }
+}
+
 fn write_results(
     out: &Path,
     name: &str,
@@ -2116,9 +2153,20 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
     let mut banned = 0u32;
     let stop = crate::ctrl_c();
     tokio::pin!(stop);
+    let mut writer = ResumeWriter::new();
     let outcome: anyhow::Result<u32> = loop {
+        if writer.due().is_some_and(|due| due <= Instant::now()) {
+            writer.save(&out, &resume)?;
+        }
+        let timer = async {
+            match writer.due() {
+                Some(due) => tokio::time::sleep_until(due.into()).await,
+                None => std::future::pending().await,
+            }
+        };
         let ev = tokio::select! {
             ev = handle.events.recv() => ev,
+            () = timer => continue,
             () = &mut stop => break Err(fail(exit::CANCELLED, format!(
                 "interrupted; {} of {total} outputs kept in {} (run again to resume)",
                 resume.tasks.len(), out.display()))),
@@ -2152,7 +2200,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     },
                 );
                 resume.pending.remove(&task);
-                save_resume(&out, &resume)?;
+                writer.soon();
             }
             HostEvent::Accepted { .. } => {}
             HostEvent::Event(e) => match e {
@@ -2212,7 +2260,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                         json!({ "job": j, "task": task, "by": by.to_string() }),
                     );
                     if Some(j) == job && resume.verified(task, policy) {
-                        save_resume(&out, &resume)?;
+                        writer.soon();
                     }
                 }
                 Event::Mismatch { job: j, task, peer } => {
@@ -2221,7 +2269,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                         json!({ "job": j, "task": task, "peer": peer.to_string() }),
                     );
                     if Some(j) == job && resume.mismatch(task) {
-                        save_resume(&out, &resume)?;
+                        writer.save(&out, &resume)?;
                     }
                 }
                 Event::Banned { peer, redo } => {
@@ -2229,7 +2277,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     banned += 1;
                     peers.remove(&peer);
                     if resume.banned(&peer.to_string()) {
-                        save_resume(&out, &resume)?;
+                        writer.save(&out, &resume)?;
                     }
                     ctx.ui
                         .emit("banned", json!({ "peer": peer.to_string(), "redo": redo }));
@@ -2269,7 +2317,7 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
                     job: j, task, by, ..
                 } if Some(j) == job => {
                     if resume.accepted(task, &by.to_string()) {
-                        save_resume(&out, &resume)?;
+                        writer.save(&out, &resume)?;
                     }
                 }
                 Event::TaskAccepted { .. } | Event::JobDone { .. } | Event::Rtc { .. } => {}
@@ -2278,6 +2326,9 @@ async fn run_prepared(args: Args, mut prepared: Prepared, ctx: &Ctx) -> anyhow::
         }
     };
     bar.finish_and_clear();
+    if writer.due().is_some() {
+        writer.save(&out, &resume)?;
+    }
 
     let results = write_results(&out, &prepared.name, total, net.id(), &resume)?;
     // Per-peer credit, taken before the peers are told goodbye. `by` in the results and
@@ -2626,6 +2677,22 @@ mod tests {
         save_resume(dir.path(), &resume).expect("save");
         assert_eq!(load(&first).tasks.len(), 1);
         assert!(load(&job(&[b"A"], &[b"B"])).tasks.is_empty());
+    }
+
+    #[test]
+    fn many_outputs_are_named_in_one_write_of_the_resume_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let resume = Resume::new("job");
+        let mut writer = ResumeWriter::new();
+        assert_eq!(writer.due(), None);
+        writer.soon();
+        let due = writer.due().expect("waiting");
+        writer.soon();
+        assert_eq!(writer.due(), Some(due), "put off by the next one");
+        assert!(due <= Instant::now() + RESUME_EVERY);
+        writer.save(dir.path(), &resume).expect("save");
+        assert_eq!(writer.due(), None);
+        assert!(dir.path().join(RESUME_FILE).exists());
     }
 
     #[test]

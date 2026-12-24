@@ -2924,6 +2924,27 @@ async fn after_submit(
 /// When a submitter hears why nothing may be happening.
 const SLOW_JOB: Duration = Duration::from_secs(60);
 
+/// The store that receives a results bundle of `size` bytes: in memory, or in a directory of
+/// `out` that goes away with the value when the bundle is too large for that.
+async fn results_store(
+    net: &Net,
+    out: &Path,
+    size: u64,
+) -> anyhow::Result<(StoreHub, Option<tempfile::TempDir>)> {
+    let memory = StoreHub::memory(net, HubConfig::default());
+    if memory.check_size(size).is_ok() {
+        return Ok((memory, None));
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(".nuee-results-")
+        .tempdir_in(out)
+        .with_context(|| format!("creating a directory in {}", out.display()))?;
+    let hub = StoreHub::open(net, dir.path(), HubConfig::default())
+        .await
+        .map_err(crate::store_failure)?;
+    Ok((hub, Some(dir)))
+}
+
 pub(crate) async fn follow_job(
     ctx: &Ctx,
     link: &ServiceLink,
@@ -2984,10 +3005,15 @@ pub(crate) async fn follow_job(
     };
     std::fs::create_dir_all(out)
         .map_err(|e| fail(exit::ERROR, format!("cannot create {}: {e}", out.display())))?;
-    let hub = StoreHub::memory(net, HubConfig::default());
-    let report = nuee_store::get(net, &hub, &results, out, true, |_, _| {})
-        .await
-        .map_err(crate::store_failure)?;
+    let (hub, dir) = results_store(net, out, results.size).await?;
+    let report = nuee_store::get(net, &hub, &results, out, true, |_, _| {}).await;
+    if dir.is_some()
+        && let Err(e) = hub.store().shutdown().await
+    {
+        tracing::debug!("closing the store of the results: {e}");
+    }
+    drop(dir);
+    let report = report.map_err(crate::store_failure)?;
     let failed = summary["failed"].as_u64().unwrap_or(0);
     ctx.ui.emit(
         "done",
@@ -3214,6 +3240,28 @@ mod tests {
             redo: 2,
         }));
         assert_eq!(rec.done.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    /// The results of a job may be larger than what a store in memory takes.
+    #[tokio::test]
+    async fn large_results_are_received_on_the_disk() {
+        let net = Net::bind(NetConfig {
+            secret: SecretKey::from_bytes(&[9; 32]),
+            relay: nuee_net::RelayChoice::Disabled,
+            relay_only: false,
+            alpns: Vec::new(),
+        })
+        .await
+        .expect("bind");
+        let out = tempfile::tempdir().expect("out");
+        for size in [1000, 300 << 20] {
+            let (hub, dir) = results_store(&net, out.path(), size).await.expect("store");
+            hub.check_size(size).expect("room for the results");
+            hub.store().shutdown().await.expect("shutdown");
+            drop(dir);
+            let left = std::fs::read_dir(out.path()).expect("out").count();
+            assert_eq!(left, 0, "left in the directory of the results");
+        }
     }
 
     /// The coordinator replaced a wrong output: until its own is stored, a restart has none.

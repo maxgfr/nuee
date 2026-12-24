@@ -1,11 +1,12 @@
 //! A worker keeps at most `MAX_JOBS` manifests: the oldest goes first, and a lease for an
 //! evicted job is refused rather than run.
 
-use nuee_core::{Lease, Worker, WorkerAction, WorkerConfig, WorkerEvent};
+use nuee_core::{Lease, Outcome, Worker, WorkerAction, WorkerConfig, WorkerEvent};
 use nuee_proto::limits::MAX_JOBS;
 use nuee_proto::{
-    BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, FailKind, Hash, LocalLimits,
-    Manifest, Msg, NodeKey, Payload, TaskKind, VerifyMode, VerifyPolicy,
+    BoundedBytes, BoundedString, BoundedVec, Caps, Comparator, DeltaCodec, FailKind, Hash,
+    LocalLimits, Manifest, Msg, NodeKey, Payload, TaskKind, TrainSpec, TrainerKind, VerifyMode,
+    VerifyPolicy,
 };
 
 fn caps() -> Caps {
@@ -26,11 +27,15 @@ fn caps() -> Caps {
 }
 
 fn job(coordinator: &NodeKey, job: u32) -> Msg {
+    job_of(coordinator, job, TaskKind::Wasm)
+}
+
+fn job_of(coordinator: &NodeKey, job: u32, kind: TaskKind) -> Msg {
     let m = Manifest {
         version: nuee_proto::PROTO_VERSION,
         job,
         name: BoundedString::try_from("job").expect("name"),
-        kind: TaskKind::Wasm,
+        kind,
         module: Some(Hash::of(b"module")),
         module_size: 6,
         max_memory: 16 << 20,
@@ -44,10 +49,65 @@ fn job(coordinator: &NodeKey, job: u32) -> Msg {
         compare: Comparator::Exact,
         deadline_ms: 60_000,
         exec: None,
-        train: None,
+        train: (kind == TaskKind::TrainWasm).then(|| TrainSpec {
+            rounds: 1,
+            inner_steps: 1,
+            workers: 1,
+            outer_lr: 0.7,
+            outer_momentum: 0.9,
+            init: Hash::of(b"init"),
+            trainer: TrainerKind::Wasm,
+            codec: DeltaCodec::F32,
+            trim: 0.2,
+            cos_min: 0.0,
+            norm_max_ratio: 3.0,
+        }),
         coordinator: coordinator.public(),
     };
     Msg::Job(m.sign(coordinator).expect("sign"))
+}
+
+/// The input and the output of a training task are the whole parameters of a model.
+#[test]
+fn a_training_task_may_be_as_large_as_an_asset() {
+    let ckey = NodeKey::from_bytes(&[3; 32]);
+    let sizes = [(20 << 20, true), (65 << 20, false)];
+    for (kind, big) in [(TaskKind::TrainWasm, true), (TaskKind::Wasm, false)] {
+        for (id, (size, fits)) in sizes.into_iter().enumerate() {
+            let mut caps = caps();
+            caps.kinds |= TaskKind::TrainWasm.bit();
+            let mut w = Worker::new(
+                WorkerConfig {
+                    caps,
+                    limits: LocalLimits::default(),
+                },
+                ckey.public(),
+                ckey.key_id(),
+                Box::new(NodeKey::from_bytes(&[4; 32])),
+            );
+            w.handle(1, job_of(&ckey, 1, kind));
+            let Msg::Lease(mut l) = lease(id as u64, 1) else {
+                unreachable!()
+            };
+            l.kind = kind;
+            l.input = Payload::Blob {
+                hash: Hash::of(b"parameters"),
+                size,
+            };
+            let out = w.handle(2, Msg::Lease(l));
+            let runs = out.iter().any(|a| matches!(a, WorkerAction::Run { .. }));
+            assert_eq!(runs, big && fits, "{kind:?} {size}: {out:?}");
+            if runs {
+                let bytes = vec![0; usize::try_from(size).expect("size")];
+                let out = w.task_done(3, id as u64, Outcome::Ok(bytes));
+                assert!(
+                    out.iter()
+                        .any(|a| matches!(a, WorkerAction::Send(Msg::Result { .. }))),
+                    "the output is refused"
+                );
+            }
+        }
+    }
 }
 
 fn lease(id: u64, job: u32) -> Msg {

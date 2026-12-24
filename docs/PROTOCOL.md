@@ -569,6 +569,7 @@ Implemented in `nuee-core::coordinator` and `nuee-core::verify`.
 | `MAX_INLINE_INPUT`, `MAX_INLINE_OUTPUT` | 1 MiB |
 | `MAX_MODULE` | 32 MiB |
 | `MAX_ASSET` | 64 MiB |
+| task input, task output | 8 MiB; 64 MiB for training tasks |
 | `MAX_WASM_MEMORY` | 1 GiB |
 | `MAX_MANIFEST` | 64 KiB |
 | `MAX_PEERS` | 256 |

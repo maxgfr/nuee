@@ -6,7 +6,8 @@ use std::sync::Arc;
 use nuee_proto::limits::{MAX_INLINE_OUTPUT, MAX_JOBS, MAX_SIGNAL};
 use nuee_proto::{
     BoundedBytes, BoundedString, Caps, EndpointId, FailKind, Hash, KeyId, Lease, LocalLimits,
-    Manifest, Msg, PROTO_VERSION, Payload, RtcSignal, SignedManifest, Signer, sign_result,
+    Manifest, Msg, PROTO_VERSION, Payload, RtcSignal, SignedManifest, Signer, TaskKind,
+    sign_result,
 };
 
 use crate::events::{RtcKind, WorkerAction, WorkerEvent};
@@ -24,6 +25,7 @@ pub struct WorkerConfig {
 struct Running {
     started: u64,
     deadline_at: u64,
+    kind: TaskKind,
 }
 
 /// A worker connected to one coordinator.
@@ -192,7 +194,7 @@ impl Worker {
         if !l.assets.iter().eq(m.assets.iter().map(|a| &a.hash)) {
             return Err((FailKind::Invalid, "assets differ from the manifest"));
         }
-        let limits = &self.cfg.limits;
+        let limits = self.cfg.limits.of(m.kind);
         if m.module_size as usize > limits.max_module {
             return Err((FailKind::Invalid, "module above the local limit"));
         }
@@ -243,6 +245,7 @@ impl Worker {
                             Running {
                                 started: now,
                                 deadline_at: now.saturating_add(u64::from(l.deadline_ms)),
+                                kind: l.kind,
                             },
                         );
                         out.push(WorkerAction::Run { lease: l, manifest });
@@ -291,7 +294,7 @@ impl Worker {
         };
         let duration_ms = u32::try_from(now.saturating_sub(r.started)).unwrap_or(u32::MAX);
         match out {
-            Outcome::Ok(bytes) if bytes.len() > self.cfg.limits.max_output => {
+            Outcome::Ok(bytes) if bytes.len() > self.cfg.limits.of(r.kind).max_output => {
                 self.fail(
                     lease,
                     FailKind::Invalid,

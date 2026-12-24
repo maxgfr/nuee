@@ -1,5 +1,7 @@
 //! Global protocol caps. Workers enforce them locally whatever a manifest says.
 
+use crate::TaskKind;
+
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 
@@ -59,12 +61,25 @@ pub struct LocalLimits {
     pub max_asset: usize,
     /// Largest linear memory this worker grants.
     pub max_memory: u64,
-    /// Largest task input this worker accepts.
+    /// Largest task input this worker accepts (see [`LocalLimits::of`]).
     pub max_input: usize,
-    /// Largest task output this worker produces.
+    /// Largest task output this worker produces (see [`LocalLimits::of`]).
     pub max_output: usize,
     /// Most leases this worker holds at once.
     pub max_leases: usize,
+}
+
+impl LocalLimits {
+    /// The limits of a task of `kind`: what a training task takes and gives back are the
+    /// parameters of a model, which may be as large as an asset.
+    #[must_use]
+    pub fn of(mut self, kind: TaskKind) -> LocalLimits {
+        if matches!(kind, TaskKind::TrainWasm | TaskKind::TrainExec) {
+            self.max_input = self.max_input.max(self.max_asset);
+            self.max_output = self.max_output.max(self.max_asset);
+        }
+        self
+    }
 }
 
 impl Default for LocalLimits {

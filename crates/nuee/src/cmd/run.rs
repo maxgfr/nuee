@@ -367,16 +367,17 @@ impl WasmExec {
         let Some(module) = module else {
             return Outcome::Fail(FailKind::Invalid, "lease without a module".into());
         };
-        if module.len() > self.limits.max_module {
+        let local = self.limits.of(manifest.kind);
+        if module.len() > local.max_module {
             return Outcome::Fail(FailKind::Invalid, "module above the local cap".into());
         }
-        if input.len() > self.limits.max_input {
+        if input.len() > local.max_input {
             return Outcome::Fail(FailKind::Invalid, "input above the local cap".into());
         }
         let limits = RunLimits {
             deadline: Duration::from_millis(u64::from(lease.deadline_ms.max(1))),
-            max_memory: manifest.max_memory.min(self.limits.max_memory),
-            max_output: self.limits.max_output,
+            max_memory: manifest.max_memory.min(local.max_memory),
+            max_output: local.max_output,
         };
         let runner = self.runner.clone();
         let res = tokio::task::spawn_blocking(move || {

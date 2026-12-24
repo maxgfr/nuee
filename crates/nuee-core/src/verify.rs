@@ -120,6 +120,10 @@ pub(crate) struct TaskState {
     /// The accepted output was computed or confirmed by the coordinator itself. Only such
     /// an output may judge (ban) a differing peer or serve as a known answer (canary).
     pub local_checked: bool,
+    /// What the coordinator computed, when the accepted output only equals it within the job's
+    /// tolerance. Later executions are measured from it: two honest ones on either side of it
+    /// may be twice the tolerance apart.
+    pub reference: Option<Exec>,
 }
 
 const MAX_SOFT: usize = 16;
@@ -212,6 +216,9 @@ impl TaskState {
                     if acc.by != ctx.local && !self.verified {
                         r.credit.push(acc.by);
                     }
+                    if acc.hash != local.hash {
+                        self.reference = Some(local);
+                    }
                     self.accepted = Some(acc);
                 }
                 None => self.accepted = Some(local),
@@ -227,8 +234,9 @@ impl TaskState {
             let results = std::mem::take(&mut self.results);
             if let Some(acc) = self.accepted.clone() {
                 if self.local_checked {
+                    let reference = self.reference.as_ref().unwrap_or(&acc);
                     for e in results {
-                        judge(ctx, &acc, e, &mut r);
+                        judge(ctx, reference, e, &mut r);
                     }
                 } else {
                     // Verified by peer agreement only: never grounds for a ban.
@@ -393,6 +401,7 @@ impl TaskState {
             self.accepted = None;
             self.verified = false;
             self.local_checked = false;
+            self.reference = None;
             self.verifying = false;
             changed = true;
         }
@@ -526,6 +535,32 @@ mod tests {
         t.resolve(&c, false);
         assert!(t.accepted.is_none() && t.require_two);
         assert_eq!(t.want(c.mode, false), 2);
+    }
+
+    /// Two outputs are the same when their first bytes differ by one at most.
+    struct Near;
+    impl Compare for Near {
+        fn same(&self, a: &[u8], b: &[u8]) -> bool {
+            matches!((a.first(), b.first()), (Some(x), Some(y)) if x.abs_diff(*y) <= 1)
+        }
+    }
+
+    #[test]
+    fn a_tolerance_is_measured_from_what_the_coordinator_computed() {
+        let cmp = Cmp::Custom(Arc::new(Near));
+        let c = ctx(VerifyMode::Sample, &cmp, true);
+        let mut t = TaskState::default();
+        t.results.push(exec(1, &[9]));
+        assert!(t.resolve(&c, true).need_local);
+        t.results.push(exec(0, &[10]));
+        assert_eq!(t.resolve(&c, false).credit, vec![id(1)]);
+        // A known answer: within the tolerance on the other side of the coordinator's own.
+        t.results.push(exec(2, &[11]));
+        let r = t.resolve(&c, false);
+        assert!(r.ban.is_empty(), "an honest worker is banned");
+        assert_eq!(r.credit, vec![id(2)]);
+        t.results.push(exec(3, &[8]));
+        assert_eq!(t.resolve(&c, false).ban, vec![id(3)]);
     }
 
     #[test]

@@ -226,7 +226,7 @@ pub fn with_loss(mut delta: Vec<u8>, loss: f32) -> Vec<u8> {
 /// Worker-side encoder for exec trainers, which write new parameters as safetensors: it turns
 /// them into the same output as a WASM trainer (`NDL1` delta `θ_out − θ_in`, then the `f32`
 /// loss from the `nuee.loss` metadata, NaN when absent). It keeps one error-feedback residual,
-/// reset whenever the job or the parameter layout changes.
+/// reset whenever the run or the parameter layout changes.
 #[derive(Debug, Default)]
 pub struct ExecEncoder {
     key: Option<(u32, [u8; 32])>,
@@ -239,9 +239,9 @@ impl ExecEncoder {
         ExecEncoder::default()
     }
 
-    /// Encodes the trainer `output` of job `job` against the parameters it was `given` (both
-    /// safetensors), with `codec`. A malformed output or one with another layout is an error and
-    /// leaves the residual untouched.
+    /// Encodes the trainer `output` of the run `job` (the same number for all its rounds)
+    /// against the parameters it was `given` (both safetensors), with `codec`. A malformed
+    /// output or one with another layout is an error and leaves the residual untouched.
     pub fn encode(
         &mut self,
         job: u32,

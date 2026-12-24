@@ -481,7 +481,7 @@ layout (`nuee-train::codec`). An `Int8Ef` scale must be finite, non-negative and
 `127 × scale` finite, else the delta is rejected; a non-finite value is sent as 0 and not carried
 in the error-feedback residual. `TrainWasm` jobs declare `F32` (their outputs are compared
 exactly); `TrainExec` jobs use the coordinator's `--codec` (`Int8Ef` by default), the worker
-keeping one error-feedback residual per job. The loss trailer is NaN when the trainer gave none.
+keeping one error-feedback residual per run. The loss trailer is NaN when the trainer gave none.
 
 Erasure header (`nuee-store::erasure::header`), exact length:
 `b"NRS1" | u8 version (= 1) | u16 k | u16 m | u64 original length | u32 shard size | (k + m)

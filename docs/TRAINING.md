@@ -115,7 +115,7 @@ arguments:
 | `$NUEE_OUT` | where the command must leave the new parameters, same tensor names |
 
 The worker host then computes Δ = θ_out − θ_in against the parameters it was given, encodes it
-with the job's codec (keeping one error-feedback residual per job in memory, reset when the job
+with the job's codec (keeping one error-feedback residual per run in memory, reset when the run
 or the tensor layout changes), and returns the same format as a WASM trainer: the `NDL1` delta,
 then the `nuee.loss` metadata value as an f32 (NaN when the trainer did not set it). An output
 that is not safetensors, or has other tensors or shapes, fails the lease.

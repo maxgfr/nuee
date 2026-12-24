@@ -141,6 +141,16 @@ pub struct Ran {
     pub ok: bool,
 }
 
+/// What stays the same from one round of a training run to the next: every round is a job of
+/// its own, and the residual of an encoder must outlive it.
+fn run_key(manifest: &Manifest, train: &nuee_proto::TrainSpec) -> u32 {
+    let mut id = manifest.coordinator.as_bytes().to_vec();
+    id.extend_from_slice(&train.init.0);
+    id.extend_from_slice(manifest.name.as_str().as_bytes());
+    let h = Hash::of(&id).0;
+    u32::from_le_bytes([h[0], h[1], h[2], h[3]])
+}
+
 /// Runs WASM leases with wasmtime on blocking threads, within this node's local limits.
 pub struct WasmExec {
     runner: Arc<WasmRunner>,
@@ -298,7 +308,7 @@ impl WasmExec {
     }
 
     /// Turns an exec trainer's safetensors into the delta format of WASM trainers, with the
-    /// job's codec (int8 with error feedback by default) and this node's residual for the job.
+    /// job's codec (int8 with error feedback by default) and this node's residual for the run.
     async fn encode_train_output(
         &self,
         manifest: &Manifest,
@@ -311,7 +321,7 @@ impl WasmExec {
                 "training job without train settings".into(),
             );
         };
-        let (job, codec) = (manifest.job, train.codec);
+        let (run, codec) = (run_key(manifest, train), train.codec);
         let enc = self.train_enc.clone();
         let input = input.clone();
         let res = tokio::task::spawn_blocking(move || {
@@ -319,7 +329,7 @@ impl WasmExec {
             let mut enc = enc
                 .lock()
                 .map_err(|_| nuee_train::TrainError::Task("delta encoder poisoned"))?;
-            enc.encode(job, codec, task.params, &trained)
+            enc.encode(run, codec, task.params, &trained)
         })
         .await;
         match res {
@@ -3050,6 +3060,16 @@ open(a["--out"], "wb").write(struct.pack("<Q", len(h)) + h + blob)
         for (a, b) in d.iter().zip(&exact) {
             assert!((a - b).abs() <= 0.7 / 127.0, "{a} vs {b}");
         }
+
+        // The next round is another job of the same run: what the encoding lost is sent then.
+        let Outcome::Ok(next) = run(4, DeltaCodec::Int8Ef, &[]).await else {
+            panic!("int8 run failed");
+        };
+        let (enc, _) = split_output(&next).expect("trailer");
+        let e = decode_delta(enc, &init.layout()).expect("decode");
+        let off = |v: &[f32]| -> f32 { v.iter().zip(&exact).map(|(a, b)| (a - b).abs()).sum() };
+        let both: Vec<f32> = d.iter().zip(&e).map(|(a, b)| (a + b) / 2.0).collect();
+        assert!(off(&both) < 0.6 * off(&d), "{} {}", off(&both), off(&d));
 
         // A trainer that writes something else than safetensors is a failure, not a panic.
         match run(3, DeltaCodec::Int8Ef, &["--garbage", "1"]).await {

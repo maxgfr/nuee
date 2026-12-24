@@ -60,6 +60,8 @@ export function render({ app, root }) {
 
   /** @type {File[]} */
   let files = [];
+  // Between the click and the link: the page shows, and stops, one share.
+  let starting = false;
   /** @param {File[]} list */
   const pick = (list) => {
     files = list;
@@ -69,7 +71,7 @@ export function render({ app, root }) {
     if (total > MAX_TOTAL) {
       errors.showKey('share.tooLarge');
       go.disabled = true;
-    } else go.disabled = files.length === 0;
+    } else go.disabled = starting || files.length === 0;
   };
   input.addEventListener('change', () => pick(input.files ? [...input.files] : []));
   drop.addEventListener('dragover', (e) => {
@@ -102,6 +104,7 @@ export function render({ app, root }) {
   };
 
   go.addEventListener('click', async () => {
+    starting = true;
     go.disabled = true;
     setText(go, 'share.starting');
     errors.clear();
@@ -129,8 +132,9 @@ export function render({ app, root }) {
       announce(t('share.ready'));
       focusOn(keepOpen);
     } catch (e) {
+      starting = false;
+      pick(files);
       errors.show(e);
-      go.disabled = false;
       setText(go, 'share.start');
     }
   });

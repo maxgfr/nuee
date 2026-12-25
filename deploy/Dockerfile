@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.title="nuee" \
       org.opencontainers.image.description="Nuée anchor: persistent coordinator, relay, durable store and gateway" \
       org.opencontainers.image.source="https://github.com/maxgfr/nuee" \
       org.opencontainers.image.url="https://nuee.maxgfr.fr/" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0"
+      org.opencontainers.image.licenses="MIT"
 COPY --from=builder /out/nuee /nuee
 COPY --from=builder --chown=65532:65532 /out/app /app
 COPY --from=builder --chown=65532:65532 --chmod=0700 /out/data /data

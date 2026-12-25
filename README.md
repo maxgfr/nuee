@@ -426,5 +426,4 @@ examples/skycmd/    job files for skycmd
 
 ## License
 
-MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and
-[LICENSE-APACHE](LICENSE-APACHE).
+[MIT](LICENSE)

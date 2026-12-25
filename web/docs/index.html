@@ -217,7 +217,7 @@ nuee group up - --allow-repo https://github.com/maxgfr/nuee.git --allow-command 
 <p><strong>You need:</strong> the same group, and two repository secrets. On the machine that created the group, make a key that can only submit jobs:</p>
 <pre class="command"><code>nuee group ci-key - --name github</code></pre>
 <p>Store it as <code>NUEE_KEY</code> and the group link as <code>NUEE_GROUP</code>, then add the step to a workflow. The hosted runner only waits, so the cheapest one will do:</p>
-<pre class="output"><code>- uses: maxgfr/nuee@v0.12.0
+<pre class="output"><code>- uses: maxgfr/nuee@v0.12.1
   with:
     group: ${{ secrets.NUEE_GROUP }}
     key: ${{ secrets.NUEE_KEY }}

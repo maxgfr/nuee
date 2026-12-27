@@ -32,6 +32,20 @@ fn codec_byte(c: DeltaCodec) -> u8 {
     }
 }
 
+/// Size of an encoded delta for `n` tensors of `total` values in all, `per` bytes each. `None`
+/// when it does not fit in memory.
+fn encoded_len(n: usize, total: usize, per: usize) -> Option<usize> {
+    total.checked_mul(per)?.checked_add(9 + 8 * n)
+}
+
+/// Largest output [`crate::TrainState::ingest`] can use for `layout`: an `F32` delta and its
+/// loss trailer. Anything longer cannot be a delta of this layout.
+pub fn max_output_len(layout: &Layout) -> usize {
+    encoded_len(layout.shapes.len(), layout.total(), 4)
+        .and_then(|len| len.checked_add(4))
+        .unwrap_or(usize::MAX)
+}
+
 /// Encodes `delta` (laid out as `layout`). With `Int8Ef`, `residual` is the worker's error
 /// feedback state: it is added before quantising and replaced by the new error (an empty
 /// residual starts at zero). With `F32` the residual is left untouched.
@@ -166,10 +180,7 @@ pub fn decode_delta(bytes: &[u8], layout: &Layout) -> Result<Vec<f32>, TrainErro
     }
     let lens = layout.lens();
     let total = layout.total();
-    if total
-        .checked_mul(per)
-        .is_none_or(|need| need + 8 * n + 9 != bytes.len())
-    {
+    if encoded_len(n, total, per) != Some(bytes.len()) {
         return Err(TrainError::Delta("size does not match the layout"));
     }
     let mut out = Vec::with_capacity(total);

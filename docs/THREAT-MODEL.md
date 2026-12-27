@@ -454,8 +454,9 @@ Mitigations:
   *`DurabilityManager::plan`.*
 - A page-hosted swarm reserves room in its 256 MiB store before fetching a blob, gives it back
   when the fetch fails or the blob is untagged, refuses a peer's blob output declared above
-  what a worker may produce (8 MiB) before fetching it, and keeps no copy of fetched outputs.
-  *`StoreHub::reserve`, `OutputCappedHub`.*
+  what its job needs before fetching it (8 MiB; in a training run, the size of a full f32 delta
+  of the model when that is larger, 64 MiB at most), and keeps no copy of fetched outputs.
+  *`StoreHub::reserve`, `OutputCappedHub`, `nuee-web::output_cap`.*
 
 Residual risk: a passed challenge proves the sampled ranges only. A member that drops part of a
 blob is caught with a probability that grows with each challenge, not at once; full

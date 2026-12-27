@@ -7,12 +7,27 @@
 
 use nuee_net::NetError;
 use nuee_proto::{
-    ByeReason, EndpointId, FailKind, Link, LinkError, ModuleInfo, TaskKind, ValidateError,
+    ByeReason, EndpointId, FailKind, Link, LinkError, LocalLimits, ModuleInfo, TaskKind,
+    ValidateError,
 };
 use nuee_store::StoreError;
+use nuee_train::Layout;
 
 #[cfg(target_family = "wasm")]
 mod wasm;
+
+/// Largest blob output the coordinator of a page fetches from a peer: what a worker may produce
+/// for an ordinary task and, in a training run over `params`, what a delta of that model takes.
+/// A peer that declares more is refused before a byte is transferred, so it cannot make the page
+/// hold more than an honest one would.
+pub fn output_cap(params: Option<&Layout>) -> u64 {
+    let limits = LocalLimits::default();
+    let cap = params.map_or(limits.max_output, |layout| {
+        nuee_train::max_output_len(layout)
+            .clamp(limits.max_output, limits.of(TaskKind::TrainWasm).max_output)
+    });
+    cap as u64
+}
 
 /// Version of this package, reported by `version()`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -405,6 +420,47 @@ mod tests {
         assert_eq!(info.kind, "job");
         assert_eq!(info.relay, "https://relay.example.org/");
         assert_eq!(info.peer, SecretKey::from_bytes(&[7u8; 32]).public());
+    }
+
+    fn model(values: usize) -> Layout {
+        Layout {
+            names: vec!["a".into(), "b".into()],
+            shapes: vec![vec![values - 10], vec![2, 5]],
+        }
+    }
+
+    /// The f32 delta of `model(values)` with its loss, as a trainer returns it.
+    fn output(values: usize) -> Vec<u8> {
+        let delta = nuee_train::encode_delta(
+            nuee_proto::DeltaCodec::F32,
+            &model(values),
+            &vec![0.5; values],
+            &mut Vec::new(),
+        )
+        .expect("encodes");
+        nuee_train::codec::with_loss(delta, 1.0)
+    }
+
+    #[test]
+    fn a_page_takes_the_outputs_of_a_model_above_8_mib() {
+        // 5.6 M parameters, the model of docs/SKYCMD.md: 22.4 MB per output.
+        let out = output(5_600_000).len() as u64;
+        assert!(out > 8 << 20);
+        assert_eq!(output_cap(Some(&model(5_600_000))), out);
+    }
+
+    #[test]
+    fn a_page_takes_no_more_than_its_run_needs() {
+        // Ordinary jobs and small models keep the cap of an ordinary task.
+        assert_eq!(output_cap(None), 8 << 20);
+        assert_eq!(output_cap(Some(&model(1000))), 8 << 20);
+        // No worker produces more than 64 MiB, whatever the size of the model.
+        assert_eq!(output_cap(Some(&model(100_000_000))), 64 << 20);
+        let huge = Layout {
+            names: vec!["a".into()],
+            shapes: vec![vec![usize::MAX]],
+        };
+        assert_eq!(output_cap(Some(&huge)), 64 << 20);
     }
 
     #[test]

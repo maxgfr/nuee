@@ -11,7 +11,7 @@ use std::rc::Rc;
 use nuee_net::HostEvent;
 use nuee_proto::limits::MAX_INLINE_INPUT;
 use nuee_proto::{DeltaCodec, EndpointId, Hash, TaskKind, TrainSpec, TrainerKind};
-use nuee_train::{Params, TrainState, TrainTask};
+use nuee_train::{Layout, Params, TrainState, TrainTask};
 use tokio::sync::mpsc;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
@@ -38,6 +38,13 @@ pub(super) struct Setup {
     inner_lr: f32,
     /// A round starts no sooner than this after the previous one (a demo paces its rounds).
     min_round_ms: u32,
+}
+
+impl Setup {
+    /// Names and shapes of the parameters trained.
+    pub(super) fn layout(&self) -> Layout {
+        self.init.layout()
+    }
 }
 
 fn num(spec: &JsValue, key: &str) -> Result<f32, WebError> {

@@ -1137,18 +1137,16 @@ async fn host(
         local_slots,
         ..DriverConfig::default()
     };
+    let output_cap = crate::output_cap(job.train.as_ref().map(train::Setup::layout).as_ref());
     let (driver, mut handle) = CoordinatorDriver::spawn(
         net.clone(),
         secret,
         core_cfg,
         driver_cfg,
         exec,
-        // Peers' blob outputs above what a worker may produce are refused before any byte
-        // is fetched, and fetched outputs are not kept in the page's store.
-        Arc::new(nuee_store::OutputCappedHub::new(
-            hub.clone(),
-            nuee_proto::limits::LocalLimits::default().max_output as u64,
-        )),
+        // Peers' blob outputs above what this job needs are refused before any byte is
+        // fetched, and fetched outputs are not kept in the page's store.
+        Arc::new(nuee_store::OutputCappedHub::new(hub.clone(), output_cap)),
     )
     .map_err(WebError::internal)?;
     let router = net

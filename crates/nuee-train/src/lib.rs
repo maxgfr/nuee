@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 
 pub use aggregate::{AggConfig, Aggregate, Reject, aggregate};
-pub use codec::{ExecEncoder, decode_delta, encode_delta, split_output};
+pub use codec::{ExecEncoder, decode_delta, encode_delta, max_output_len, split_output};
 pub use outer::{Outer, OuterConfig};
 pub use round::{RoundReport, TrainState, TrainTask};
 

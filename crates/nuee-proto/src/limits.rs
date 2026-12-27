@@ -17,6 +17,9 @@ pub const MAX_MODULE: usize = 32 * MIB;
 pub const MAX_ASSET: usize = 64 * MIB;
 /// Largest declared linear memory of a task module.
 pub const MAX_WASM_MEMORY: u64 = 1024 * 1024 * 1024;
+/// Most elements in one table of a task module. Browsers allow 10,000,000, native workers no
+/// more than this: a module that could tell them apart is refused by `validate_module`.
+pub const MAX_TABLE_ELEMENTS: u64 = 100_000;
 /// Most peers in one swarm.
 pub const MAX_PEERS: usize = 256;
 /// Most concurrent leases held by one peer.

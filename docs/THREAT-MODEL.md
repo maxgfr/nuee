@@ -49,7 +49,8 @@ in the guides next to it (`GPU.md`, `TRAINING.md`, `STORAGE.md`, `HOSTING.md`, `
 Mitigations:
 
 - Modules must have zero imports, no start function, exactly one 32-bit non-shared memory with a
-  declared maximum of at most 1 GiB, and the exact ABI exports. Module size is capped at 32 MiB.
+  declared maximum of at most 1 GiB, bounded tables, and the exact ABI exports. Module size is
+  capped at 32 MiB.
   *`nuee-proto::validate::validate_module`*, fuzzed by `fuzz/fuzz_targets/validate_module.rs`.
 - One shared list of allowed WebAssembly proposals (bulk-memory, multivalue, mutable-globals,
   nontrapping-fptoint, reference-types, sign-ext, simd128); everything else, relaxed SIMD

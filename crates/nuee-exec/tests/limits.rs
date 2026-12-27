@@ -296,6 +296,28 @@ fn async_run_works() {
     assert_eq!(out, b"async");
 }
 
+/// Browsers let a table hold 10,000,000 elements and this engine far fewer: a module that could
+/// tell the two apart would get an honest worker banned, so it is refused before it runs at all.
+#[test]
+fn tables_give_the_same_verdict_as_a_browser() {
+    // Returns an empty output, at an address that depends on whether the table grew.
+    let grow = "(i64.shl (i64.extend_i32_u (i32.eq (i32.const -1)
+        (table.grow 0 (ref.null func) (i32.const 200000)))) (i64.const 32))";
+    for table in [
+        "(table 200000 funcref)",
+        "(table 1 funcref)",
+        "(table 1 300000 funcref)",
+    ] {
+        let err = runner()
+            .prepare(&task(16, table, grow))
+            .expect_err("a table a browser would allow and this engine would not");
+        assert_eq!(err.kind, FailKind::Invalid, "{table}");
+    }
+    // A declared maximum within the limit stops the growth in every engine.
+    let m = task(16, "(table 1 100000 funcref)", grow);
+    assert_eq!(run(&m, b"", &limits()).expect("run"), b"");
+}
+
 /// Busy-spinning threads, stopped and joined on drop (also when an assertion fails).
 struct Hogs {
     stop: Arc<AtomicBool>,

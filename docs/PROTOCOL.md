@@ -436,6 +436,8 @@ A task module is a WebAssembly module that:
 - imports nothing and has no start function;
 - defines exactly one 32-bit, non-shared memory with a declared maximum of at most 1 GiB,
   exported as `memory`;
+- starts no table with more than 100,000 elements, and declares a maximum of at most that for
+  every table it grows (how far an undeclared one may grow differs between engines);
 - exports `nuee_alloc: (i32) -> i32` and `nuee_run: (i32, i32) -> i64`;
 - uses only the MVP plus bulk-memory, multivalue, mutable-globals, nontrapping-fptoint,
   reference-types, sign-ext and simd128 (`nuee-proto::features::WASM_FEATURES`, shared with the
@@ -571,6 +573,7 @@ Implemented in `nuee-core::coordinator` and `nuee-core::verify`.
 | `MAX_ASSET` | 64 MiB |
 | task input, task output | 8 MiB; 64 MiB for training tasks |
 | `MAX_WASM_MEMORY` | 1 GiB |
+| `MAX_TABLE_ELEMENTS` | 100 000 |
 | `MAX_MANIFEST` | 64 KiB |
 | `MAX_PEERS` | 256 |
 | `MAX_LEASES_PER_PEER` | 32 |

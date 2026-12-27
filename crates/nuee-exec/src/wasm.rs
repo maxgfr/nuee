@@ -6,14 +6,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nuee_proto::limits::MAX_WASM_MEMORY;
+use nuee_proto::limits::{MAX_TABLE_ELEMENTS, MAX_WASM_MEMORY};
 use nuee_proto::{FailKind, Hash, ModuleInfo, WASM_FEATURES, validate_module};
 use wasmtime::{
     Config, Engine, Instance, Module, ResourceLimiter, Store, Trap, UpdateDeadline, WasmFeatures,
 };
-
-/// Most table elements a task may grow its tables to.
-const MAX_TABLE_ELEMENTS: usize = 100_000;
 
 /// Engine settings of a [`WasmRunner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +294,7 @@ impl ResourceLimiter for Limiter {
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        if desired > MAX_TABLE_ELEMENTS {
+        if desired as u64 > MAX_TABLE_ELEMENTS {
             self.oom = true;
             return Ok(false);
         }

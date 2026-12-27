@@ -1,11 +1,11 @@
 //! Static checks a task module must pass before it is run anywhere.
 
 use wasmparser::types::EntityType;
-use wasmparser::{CompositeInnerType, Parser, Payload, ValType, Validator};
+use wasmparser::{CompositeInnerType, Operator, Parser, Payload, ValType, Validator};
 
 use crate::features::WASM_FEATURES;
 use crate::id::Hash;
-use crate::limits::{MAX_MODULE, MAX_WASM_MEMORY};
+use crate::limits::{MAX_MODULE, MAX_TABLE_ELEMENTS, MAX_WASM_MEMORY};
 
 const PAGE: u64 = 64 * 1024;
 
@@ -54,6 +54,12 @@ pub enum ValidateError {
     /// The declared maximum is above 1 GiB.
     #[error("memory maximum of {0} bytes is above 1 GiB")]
     MemoryTooLarge(u64),
+    /// A table starts with too many elements.
+    #[error("table of {0} elements is above the cap of 100,000")]
+    TableTooLarge(u64),
+    /// A table the module grows has no declared maximum, or one above the cap.
+    #[error("a table grown by the module must declare a maximum of at most 100,000 elements")]
+    UnboundedTable,
     /// A required export is absent or of the wrong kind.
     #[error("missing export `{0}`")]
     MissingExport(&'static str),
@@ -115,6 +121,22 @@ pub fn validate_module(bytes: &[u8]) -> Result<ModuleInfo, ValidateError> {
         return Err(ValidateError::MemoryTooLarge(max_memory));
     }
 
+    // How far a table may grow differs between engines: only a declared maximum every engine
+    // honours gives the same outcome everywhere.
+    let mut unbounded = Vec::new();
+    for i in 0..types.table_count() {
+        let table = types.table_at(i);
+        if table.initial > MAX_TABLE_ELEMENTS {
+            return Err(ValidateError::TableTooLarge(table.initial));
+        }
+        if table.maximum.is_none_or(|max| max > MAX_TABLE_ELEMENTS) {
+            unbounded.push(i);
+        }
+    }
+    if !unbounded.is_empty() && grows_table(bytes, &unbounded)? {
+        return Err(ValidateError::UnboundedTable);
+    }
+
     let exports: Vec<(&str, EntityType)> = types
         .core_exports()
         .map(|it| it.collect())
@@ -165,4 +187,22 @@ pub fn validate_module(bytes: &[u8]) -> Result<ModuleInfo, ValidateError> {
         min_memory: mem.initial.saturating_mul(PAGE),
         max_memory,
     })
+}
+
+/// Whether the code of a valid module may grow one of `tables`.
+fn grows_table(bytes: &[u8], tables: &[u32]) -> Result<bool, ValidateError> {
+    let invalid = |e: wasmparser::BinaryReaderError| ValidateError::Invalid(e.to_string());
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Payload::CodeSectionEntry(body) = payload.map_err(invalid)? else {
+            continue;
+        };
+        for op in body.get_operators_reader().map_err(invalid)? {
+            if let Operator::TableGrow { table } = op.map_err(invalid)?
+                && tables.contains(&table)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

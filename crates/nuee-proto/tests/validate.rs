@@ -66,6 +66,33 @@ fn memory_rules() {
 }
 
 #[test]
+fn table_rules() {
+    // What rustc emits, and a table that is allowed to grow but never does.
+    assert!(validate_module(&task("1 2", "(table 7 7 funcref)")).is_ok());
+    assert!(validate_module(&task("1 2", "(table 7 funcref)")).is_ok());
+    assert!(validate_module(&task("1 2", "(table 100000 funcref)")).is_ok());
+    assert_eq!(
+        validate_module(&task("1 2", "(table 1 funcref) (table 100001 funcref)")),
+        Err(ValidateError::TableTooLarge(100_001))
+    );
+    let grow = "(func (drop (table.grow $t (ref.null func) (i32.const 1))))";
+    for (table, ok) in [
+        ("(table $t 1 funcref)", false),
+        ("(table $t 1 100001 funcref)", false),
+        ("(table $t 1 100000 funcref)", true),
+        // Another table may grow, this one has no bound but stays as it is.
+        ("(table 1 funcref) (table $t 1 2 funcref)", true),
+    ] {
+        let res = validate_module(&task("1 2", &format!("{table} {grow}")));
+        if ok {
+            assert!(res.is_ok(), "{table}: {res:?}");
+        } else {
+            assert_eq!(res, Err(ValidateError::UnboundedTable), "{table}");
+        }
+    }
+}
+
+#[test]
 fn exports_and_signatures() {
     let no_mem_export = module(&format!("(memory 1 2) {EXPORTS}"));
     assert_eq!(

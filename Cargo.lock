@@ -1361,7 +1361,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -4628,9 +4628,9 @@ dependencies = [
 
 [[package]]
 name = "pqbox"
-version = "1.4.2"
+version = "1.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9959b77eddc4fedc6de9255d95290a905439c304272ab6b882637d190c299d71"
+checksum = "03869ec5559b4c61aac27fadadaa3d06ad8cadec404a6285b6ccaa502b2e77d5"
 dependencies = [
  "aes-gcm",
  "blake3",
@@ -6072,7 +6072,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
